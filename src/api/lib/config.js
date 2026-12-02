@@ -26,7 +26,7 @@ if (!JWT_SECRET || JWT_SECRET.length < 32 || JWT_SECRET === 'super_secret_jwt_ke
 export const MES_API_BASE = (process.env.MES_API_BASE || 'http://10.204.212.22:5207').replace(/\/+$/, '');
 // รหัสพนักงานที่ใช้ "ดู" Line / Station / WO จาก MES (lineinfo, molist) — ไม่ใช่คนที่ login
 // (routing-update ยังใช้รหัสของ operator ที่ login)
-export const MES_QUERY_EMP_NO = String(process.env.MES_QUERY_EMP_NO || '86727533').trim();
+export const MES_QUERY_EMP_NO = String(process.env.MES_QUERY_EMP_NO || '86043650').trim();
 // 📦 WMS (ข้อมูล Work Order / Progress) — login ที่ WMS_AUTH_BASE ด้วยบัญชีใน .env แล้วเรียก WMS_API_BASE
 // 🛡️ WMS_API_USER / WMS_API_PASSWORD ต้องตั้งใน .env เท่านั้น ห้ามเขียนในโค้ด
 export const WMS_AUTH_BASE = (process.env.WMS_AUTH_BASE || 'http://10.204.212.28:15000').replace(/\/+$/, '');
