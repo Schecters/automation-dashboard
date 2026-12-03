@@ -4,7 +4,7 @@ import { ResultBadge } from "./ChromaTest";
 
 // 📜 ประวัติ: สรุป PASS / FAIL, FAIL step บ่อยสุด (Pareto), ผลเทสราย SN, การแก้ parameter (ใคร / เมื่อไร / ค่าเดิม → ค่าใหม่)
 const KIND_LABEL = {
-  param: "แก้ค่า", memory_save: "บันทึก memory", memory_recall: "โหลด memory", step_delete: "ลบ step",
+  param: "แก้ค่า", memory_save: "บันทึก memory", memory_recall: "โหลด memory", step_delete: "ลบ step", step_insert: "แทรก step", step_mode: "เปลี่ยนโหมด step",
   sample_get: "SAMPLE GET", mode_change: "เปลี่ยนโหมด", plc_config: "ตั้งค่า PLC",
 };
 

@@ -7,6 +7,7 @@ import {
   newApiKey, encryptKey, decryptKey, sameKey, normFp, fetchCert, validHost, validPort,
   stationRequest, openStationEvents, StationError, serverCertInfo,
 } from '../lib/chromaStation.js';
+import { ALLOWED_QUERY, isAllowed, timeoutFor } from '../lib/chromaProxyRules.js';
 
 // ==========================================
 // 🔌 Chroma Tester (service chroma port 5006) — หน้า /chroma
@@ -189,39 +190,19 @@ router.delete('/api/chroma/stations/:id', auth, async (req, res) => {
 
 // ---------- proxy ไปคอมเทส ----------
 // path ที่อนุญาต (หลัง /api/v1) — ตรงตามสัญญา API ใน D:\Chroma DCR\CLAUDE.md
-const PROXY_RULES = [
-  ['GET', /^\/status$/],
-  ['GET', /^\/programs$/],
-  ['POST', /^\/programs\/\d{1,3}\/(recall|save)$/],
-  ['GET', /^\/steps$/],
-  ['GET', /^\/steps\/\d{1,3}$/],
-  ['PUT', /^\/steps\/\d{1,3}$/],
-  ['DELETE', /^\/steps\/\d{1,3}$/],
-  ['GET', /^\/steps\/\d{1,3}\/waves$/],
-  ['POST', /^\/steps\/\d{1,3}\/sample$/],
-  ['POST', /^\/hv\/prepare$/],
-  ['POST', /^\/start$/],
-  ['POST', /^\/stop$/],
-  ['PUT', /^\/mode$/],
-  ['GET', /^\/config\/plc$/],
-  ['PUT', /^\/config\/plc$/],
-];
-const ALLOWED_QUERY = ['from', 'count', 'sub'];
 
 // Express 5: wildcard ต้องมีชื่อ → req.params.path เป็น array ของแต่ละช่วง
 router.all('/api/chroma/stations/:id/api/*path', auth, async (req, res) => {
   const parts = Array.isArray(req.params.path) ? req.params.path : [String(req.params.path || '')];
   const sub = '/' + parts.join('/');
-  if (!PROXY_RULES.some(([m, re]) => m === req.method && re.test(sub))) return fail(res, 404, 'ไม่มีคำสั่งนี้');
+  if (!isAllowed(req.method, sub)) return fail(res, 404, 'ไม่มีคำสั่งนี้');
   const s = await getStation(req.params.id).catch(() => null);
   if (!s) return fail(res, 404, 'ไม่พบเครื่อง');
 
   const qs = new URLSearchParams();
   for (const k of ALLOWED_QUERY) if (req.query[k] !== undefined) qs.set(k, String(req.query[k]));
   const path = sub + (qs.toString() ? `?${qs}` : '');
-  const isStop = sub === '/stop';
-  // อ่าน step ทั้งหมด (13 step) ใช้ ~10 วิ / SAMPLE GET / START รอเครื่องตอบ → timeout ยาวกว่าปกติ
-  const timeoutMs = isStop ? 4000 : /^\/steps$|^\/programs$|\/waves$/.test(sub) ? 60000 : 20000;
+  const timeoutMs = timeoutFor(req.method, sub);
   try {
     const r = await stationRequest(s, req.method, path, {
       body: ['POST', 'PUT'].includes(req.method) ? req.body || {} : undefined,
@@ -335,6 +316,7 @@ const authStation = async (req, res, next) => {
 const KIND_OF = {
   param_change: 'param', memory_save: 'memory_save', memory_recall: 'memory_recall', step_delete: 'step_delete',
   sample_get: 'sample_get', mode_change: 'mode_change', plc_config: 'plc_config',
+  step_insert: 'step_insert', step_mode: 'step_mode',
 };
 
 const short = (v, n = 2000) => (v === undefined || v === null ? null : String(typeof v === 'object' ? JSON.stringify(v) : v).slice(0, n));
@@ -354,6 +336,8 @@ const saveEvent = async (client, stationId, ev) => {
     let oldValue = short(d.oldValue);
     let newValue = short(d.newValue);
     if (kind === 'mode_change') [oldValue, newValue] = [short(d.from), short(d.to)];
+    if (kind === 'step_mode') [oldValue, newValue] = [short(d.from), short(d.to)];
+    if (kind === 'step_insert') newValue = `แทรกที่ STEP ${asInt(d.at) ?? '?'}`;
     if (kind === 'memory_save' || kind === 'memory_recall') newValue = short(d.name);
     if (kind === 'sample_get') newValue = d.ok === false ? 'FAIL' : 'OK';
     if (kind === 'plc_config') newValue = short(d.config, 8000);

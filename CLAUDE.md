@@ -209,6 +209,14 @@ git push
     sig = HMAC-SHA256(API key ของเครื่อง, `chroma-server-cert|<id>|<nonce>|<sha256>`) — คอมเทสตรวจ sig + เทียบกับ cert ที่ได้จาก TLS จริง (กันคนกลาง)
     → เปลี่ยน cert ได้โดยไม่ต้องแก้ที่คอมเทส (ช่อง SHA-256 ที่คอมเทสเว้นว่างได้)
     สร้างใหม่ / เปลี่ยน cert = คอมเทสดึงค่าใหม่เอง (ภายใน ~1 นาที) + เบราว์เซอร์ทุกเครื่องเตือน cert ใหม่ 1 ครั้ง · ไฟล์ `.key` ห้ามขึ้น GitHub
+  - **แก้หน้าเว็บ Chroma ไม่ต้อง login / ไม่ใช้ DB** (เครื่อง dev): `npm run dev:chroma` → `https://localhost:5173/chroma`
+    = mock-station (8446) + `tools/chroma-mock/dev-api.mjs` (5016, แทน service chroma, เก็บข้อมูลในหน่วยความจำ) + `vite --mode chroma`
+    หน้า ChromaPage ข้ามเช็ค login เฉพาะ `import.meta.env.DEV && MODE === "chroma"` (vite build ไม่มี) · dev-api เลียนแบบ `routes/chroma.js` — แก้รูปแบบข้อมูลฝั่งนั้นต้องแก้ dev-api ด้วย
+    ต่อคอมเทสตัวจริงแทน mock: `node tools/chroma-mock/dev-api.mjs --station-url https://127.0.0.1:8443 --key <API key>`
+    path ที่ proxy ได้ (ทั้ง service จริงและ dev-api) อยู่ที่ `src/api/lib/chromaProxyRules.js` ที่เดียว
+  - หน้า Steps: แทรก step ระหว่าง step / ต่อท้าย (`POST /steps { mode, at }`), เปลี่ยนโหมดการเทส (`PUT /steps/:n/mode`),
+    เลือก channel เป็นวงกลม Internal 1-10 / Scanner 1-2 1-16 ดับเบิลคลิก = HIGH / LOW / NONE (`ChannelPicker.jsx`, แปลงค่า `channels.js`),
+    IWT แยก Pulse เป็น Judge / Dummy + คำอธิบาย Flutter / ค่า Sample Flutter (`CORR:FLUT`) · ประวัติ kind `step_insert`, `step_mode`
   - ทดสอบโดยไม่มีคอมเทสจริง: `node tools/chroma-mock/mock-station.mjs --port 8443 --key <API key> --server https://localhost:5173 --station <id>`
     (cert ของ mock สร้างเองที่ `tools/chroma-mock/.cert/` — gitignore แล้ว, `--fail 2` = FAIL ที่ step 2, `--auto-every 10` = จำลอง PLC สั่ง Start ในโหมด Auto)
 - **WMS** (ข้อมูล WO): `src/api/lib/wmsClient.js` login ที่ `WMS_AUTH_BASE` (default `http://10.204.212.28:15000/auth/login`)

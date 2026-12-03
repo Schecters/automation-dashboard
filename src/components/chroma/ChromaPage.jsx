@@ -42,7 +42,9 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
   const u = ui(isDarkMode);
   const role = String(localStorage.getItem("userRole") || "").toLowerCase();
   const loggedIn = Boolean(localStorage.getItem("token") || localStorage.getItem("sessionToken"));
-  const allowed = loggedIn && ROLES.includes(role);
+  // npm run dev:chroma (เครื่อง dev เท่านั้น) = ไม่ต้อง login — vite build ตัดเงื่อนไขนี้ทิ้ง (DEV = false)
+  const devNoLogin = import.meta.env.DEV && import.meta.env.MODE === "chroma";
+  const allowed = devNoLogin || (loggedIn && ROLES.includes(role));
 
   const [stations, setStations] = useState([]);
   const [selId, setSelId] = useState(() => Number(localStorage.getItem("chromaStation")) || null);

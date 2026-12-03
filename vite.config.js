@@ -60,7 +60,15 @@ if (ownCert) {
 }
 const httpsOption = ownCert || true;
 
-export default defineConfig({
+// 🧪 npm run dev:chroma (vite --mode chroma): หน้า Chroma Tester แบบไม่ต้อง login / ไม่ใช้ Database (เครื่อง dev เท่านั้น)
+//  /api/chroma และ /socket.io ไปที่ tools/chroma-mock/dev-api.mjs (port 5016) แทน service จริง
+//  หน้า ChromaPage ข้ามการเช็ค login เฉพาะ import.meta.env.DEV && MODE === "chroma" (vite build ไม่มีโค้ดส่วนนี้)
+const chromaDevProxy = {
+  '^/api/chroma(?=/|\\?|$)': { target: 'http://127.0.0.1:5016', changeOrigin: true, secure: false },
+  '^/socket\\.io(?=/|\\?|$)': { target: 'http://127.0.0.1:5016', changeOrigin: true, secure: false, ws: true },
+};
+
+export default defineConfig(({ mode }) => ({
   plugins: [
     react(),
     ...(ownCert ? [] : [basicSsl()]),
@@ -82,7 +90,7 @@ export default defineConfig({
     hmr: {
       protocol: 'wss',
     },
-    proxy: apiProxy,
+    proxy: mode === 'chroma' ? { ...apiProxy, ...chromaDevProxy } : apiProxy,
   },
   // โหมดใช้งานจริง (npm run build แล้ว npm run preview) - URL เดิม https://<ip>:5173
   preview: {
@@ -92,4 +100,4 @@ export default defineConfig({
     https: httpsOption,
     proxy: apiProxy,
   },
-});
+}));

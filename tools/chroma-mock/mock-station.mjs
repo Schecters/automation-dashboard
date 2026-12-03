@@ -36,23 +36,53 @@ const certPem = fs.readFileSync(certFile, 'utf8');
 const fp = new crypto.X509Certificate(certPem).fingerprint256.replace(/:/g, '');
 
 // ---------- เครื่องจำลอง ----------
-const MODE_LABEL = { DCR: 'DC Resistance', AC: 'AC Withstand', IWT: 'Impulse Winding' };
+const MODE_LABEL = {
+  AC: 'AC Withstand', DC: 'DC Withstand', IR: 'Insulation Resistance', DCR: 'DC Resistance', IWT: 'Impulse Winding',
+  YDELTA: 'Δ/Y DCR', ICOMPARE: 'IWT Compare', HSCC: 'High Speed Contact Check', OSC: 'Open Short Check', PA: 'Pause',
+  LX: 'Inductance', LBALANCE: 'Inductance Balance', ECONNECT: 'External Connect',
+};
+const MODES = Object.keys(MODE_LABEL);
+const SCANNERS = Number(args.scanners || 0);
 const P = (path, label, unit, kind, min, max, value, section, extra = {}) => ({ path, label, unit, kind, min, max, section, value, ...extra });
-const newStep = (mode) =>
-  mode === 'DCR'
-    ? [P('LIM:HIGH', 'High', 'Ω', 'Number', 1e-4, 2e6, 1.6, 'Limit'), P('LIM:LOW', 'Low', 'Ω', 'Number', 1e-4, 2e6, 1.25, 'Limit', { tokens: ['OFF'] }),
-       P('TIME:TEST', 'Test', 's', 'Number', 0.1, 999, 0.5, 'Time', { tokens: ['KEY'] })]
-    : mode === 'AC'
-      ? [P('LEV', 'Voltage', 'V', 'Number', 50, 5000, 1500, 'Output'), P('LIM:HIGH', 'High', 'A', 'Number', 0, 0.12, 0.005, 'Limit'),
-         P('TIME:TEST', 'Test', 's', 'Number', 0.3, 999, 1, 'Time', { tokens: ['CONT'] })]
-      : [P('LEV', 'Voltage', 'V', 'Number', 100, 6000, 1500, 'Output'), P('WIDT', 'Width (sampling)', '', 'Int', 1, 11, 6, 'Output'),
-         P('AREA:SCOP:BEG', 'Area begin', '', 'Int', 1, 512, 120, 'Area'), P('AREA:SCOP:END', 'Area end', '', 'Int', 1, 512, 400, 'Area'),
-         P('AREA:LIM:PLUS', 'Area LIMIT+', '', 'Number', 0, 1, 0.1, 'Area', { percent: true }),
-         P('FLUT:SCOP:BEG', 'Flutter begin', '', 'Int', 1, 512, 150, 'Flutter'), P('FLUT:SCOP:END', 'Flutter end', '', 'Int', 1, 512, 300, 'Flutter'),
-         P('LAPL:SCOP:BEG', 'Laplac begin', '', 'Int', 1, 512, 160, 'Laplac'), P('LAPL:SCOP:END', 'Laplac end', '', 'Int', 1, 512, 260, 'Laplac')];
+const CH_NOTE = 'เช่น (@1(1,3)) = Internal CH1, CH3 / (@2(1:4)) = Scanner1 CH1-4';
+const hiLo = (hi = '(@1(1))', lo = '(@1(2))') => [
+  P('CHAN:HIGH', 'HIGH (HV)', '', 'Channel', null, null, hi, 'Channel', { note: CH_NOTE }),
+  P('CHAN:LOW', 'LOW (RTN)', '', 'Channel', null, null, lo, 'Channel', { note: CH_NOTE }),
+];
+const time = (v = 1, tokens = []) => P('TIME:TEST', 'Test', 's', 'Number', 0.1, 999, v, 'Time', { tokens });
+const newStep = (mode) => {
+  switch (mode) {
+    case 'DCR':
+      return [P('LIM:HIGH', 'High', 'Ω', 'Number', 1e-4, 2e6, 1.6, 'Limit'), P('LIM:LOW', 'Low', 'Ω', 'Number', 1e-4, 2e6, 1.25, 'Limit', { tokens: ['OFF'] }),
+        time(0.5, ['KEY']), ...hiLo()];
+    case 'AC':
+      return [P('LEV', 'Voltage', 'V', 'Number', 50, 5000, 1500, 'Output'), P('LIM:HIGH', 'High', 'A', 'Number', 0, 0.12, 0.005, 'Limit'), time(1, ['CONT']), ...hiLo('(@1(1:2))', '(@1(10))')];
+    case 'DC':
+      return [P('LEV', 'Voltage', 'V', 'Number', 50, 6000, 1800, 'Output'), P('LIM:HIGH', 'High', 'A', 'Number', 0, 0.02, 0.001, 'Limit'), time(1, ['CONT']), ...hiLo('(@1(1:2))', '(@1(10))')];
+    case 'IR':
+      return [P('LEV', 'Voltage', 'V', 'Number', 50, 1000, 500, 'Output'), P('LIM:LOW', 'Low', 'Ω', 'Number', 1e5, 5e10, 1e8, 'Limit'), time(1), ...hiLo('(@1(1:2))', '(@1(10))')];
+    case 'IWT':
+    case 'ICOMPARE':
+      return [P('LEV', 'Voltage', 'V', 'Number', 100, 6000, 1100, 'Output'), P('WIDT', 'Width (sampling)', '', 'Int', 1, 11, 6, 'Output'),
+        P('PULS', 'Pulse (judge.dummy)', '', 'Number', 1, mode === 'IWT' ? 32.9 : 1.9, 1.0, 'Output', { note: 'เช่น 6.3 = judge 6, dummy 3' }),
+        P('AREA:SCOP:BEG', 'Area begin', '', 'Int', 1, 512, 15, 'Area'), P('AREA:SCOP:END', 'Area end', '', 'Int', 1, 512, 512, 'Area'),
+        P('AREA:LIM:PLUS', 'Area LIMIT+', '', 'Number', 0, 1, 0.1, 'Area', { percent: true }),
+        P('DAR:SCOP:BEG', 'Dif-Area begin', '', 'Int', 1, 512, 25, 'Dif-Area'), P('DAR:SCOP:END', 'Dif-Area end', '', 'Int', 1, 512, 512, 'Dif-Area'),
+        P('FLUT:SCOP:BEG', 'Flutter begin', '', 'Int', 1, 512, 1, 'Flutter'), P('FLUT:SCOP:END', 'Flutter end', '', 'Int', 1, 512, 512, 'Flutter'),
+        P('FLUT:LIM', 'Flutter LIMIT', '', 'Int', 1, 9999, 'OFF', 'Flutter', { tokens: ['OFF'] }),
+        P('CORR:FLUT', 'Sample Flutter', '', 'ReadOnly', null, null, 412, 'Flutter', { note: 'ค่าของชิ้นงาน Sample — ตั้ง LIMIT+ สูงกว่านี้เล็กน้อย' }),
+        P('LAPL:SCOP:BEG', 'Laplac begin', '', 'Int', 1, 512, 160, 'Laplac'), P('LAPL:SCOP:END', 'Laplac end', '', 'Int', 1, 512, 260, 'Laplac'),
+        ...hiLo()];
+    case 'PA':
+      return [time(1)];
+    default:
+      return [time(1), ...hiLo()];
+  }
+};
 const memories = new Map([
   [1, { name: '9UMA1120', steps: ['DCR', 'AC', 'IWT'] }],
   [11, { name: 'WEB-TEST', steps: ['DCR'] }],
+  [12, { name: '9UMA1158', steps: ['DCR', 'DCR', 'IWT', 'IWT', 'AC', 'IR'] }],
 ]);
 let memoryNo = 1;
 let steps = memories.get(1).steps.map((m) => ({ mode: m, params: newStep(m) }));
@@ -70,14 +100,14 @@ const fmt = (p) => (p.percent ? `${+(p.value * 100).toFixed(2)}%` : String(p.val
 const stepDef = (i) => ({
   main: i + 1, sub: null, mode: steps[i].mode, modeLabel: MODE_LABEL[steps[i].mode], subCount: 0,
   params: steps[i].params.map((p) => ({ path: p.path, label: p.label, unit: p.unit, kind: p.kind, min: p.min, max: p.max,
-    percent: !!p.percent, tokens: p.tokens || [], choices: [], section: p.section, note: '', display: fmt(p), edit: fmt(p), error: null })),
+    percent: !!p.percent, tokens: p.tokens || [], choices: [], section: p.section, note: p.note || '', display: fmt(p), edit: fmt(p), error: null })),
 });
 const status = () => ({
   stationId: STATION_ID || null, name: 'MOCK-01', version: 'mock-1.0', mode, state, busy: null, warning: null,
   connected: { chroma: true, plc: true, server: !!SERVER }, idn: { raw: 'Chroma,19036,MOCK,3.04', firmware: '3.04' },
   memory: { no: memoryNo, name: memories.get(memoryNo)?.name || '', steps: steps.length },
   plc: { heartbeat: Math.floor(Date.now() / 1000) % 32768, start: 0, busy: state === 'Running' ? 1 : 0, done: 0, error: 0 },
-  lastRun, today, outboxPending: outbox.length, certSha256: fp,
+  lastRun, today, outboxPending: outbox.length, certSha256: fp, scanners: SCANNERS,
 });
 
 // ---------- SSE ----------
@@ -217,6 +247,32 @@ const server = https.createServer({ key: fs.readFileSync(keyFile), cert: certPem
     addEvent('memory_save', { memoryNo: n, name }, user);
     return send(res, 200, { ok: true, saved: true, errors: [] });
   }
+  if (m === 'POST' && p === '/steps') {
+    if (!manualOnly()) return;
+    const md = String(body.mode || '').toUpperCase();
+    if (!MODES.includes(md)) return err(res, 400, `ไม่รู้จักโหมด ${body.mode}`);
+    if (steps.length >= 60) return err(res, 400, 'มี step ครบ 60 แล้ว');
+    const at = Math.min(Math.max(Number(body.at) || steps.length + 1, 1), steps.length + 1);
+    steps.splice(at - 1, 0, { mode: md, params: newStep(md) });
+    addEvent('step_insert', { memoryNo, at, mode: md, total: steps.length }, user);
+    push('status', status());
+    const moved = steps.slice(at).filter((x) => x.mode === 'IWT' || x.mode === 'ICOMPARE').length;
+    return send(res, 200, { ok: true, at, total: steps.length, errors: [],
+      warnings: moved ? [`IWT ${moved} step ถูกเลื่อน — ต้องทำ SAMPLE GET ใหม่ก่อนเทส`] : [],
+      message: at > steps.length - 1 ? `เพิ่ม STEP ${at} (${md}) ต่อท้ายแล้ว` : `แทรก STEP ${at} (${md}) แล้ว — step เดิมเลื่อนลง 1` });
+  }
+  if (m === 'PUT' && (mm = p.match(/^\/steps\/(\d+)\/mode$/))) {
+    if (!manualOnly()) return;
+    const i = Number(mm[1]) - 1;
+    if (!steps[i]) return err(res, 400, `ไม่มี step ${i + 1}`);
+    const md = String(body.mode || '').toUpperCase();
+    if (!MODES.includes(md)) return err(res, 400, `ไม่รู้จักโหมด ${body.mode}`);
+    const from = steps[i].mode;
+    steps[i] = { mode: md, params: newStep(md) };
+    addEvent('step_mode', { memoryNo, step: i + 1, from, to: md }, user);
+    push('status', status());
+    return send(res, 200, { ok: true, step: stepDef(i), errors: [], message: `STEP ${i + 1}: ${from} → ${md} (ค่าตั้งใหม่ทั้งหมด)` });
+  }
   if (m === 'GET' && p === '/steps') return send(res, 200, { steps: steps.map((_, i) => stepDef(i)), main: steps.length, total: steps.length });
   if ((mm = p.match(/^\/steps\/(\d+)$/))) {
     const i = Number(mm[1]) - 1;
@@ -234,6 +290,13 @@ const server = https.createServer({ key: fs.readFileSync(keyFile), cert: certPem
         const prm = steps[i].params.find((x) => x.path === k);
         if (!prm) return { path: k, ok: false, error: 'ไม่มีช่องนี้' };
         const old = fmt(prm);
+        if (prm.kind === 'Channel') {
+          const v2 = String(v).replace(/\s/g, '');
+          if (!/^\(@[0-9(),:]*\)$/.test(v2)) return { path: k, ok: false, error: 'รูปแบบ channel เช่น (@1(1,3,5:7)) หรือ (@1(1),2(2:4))' };
+          prm.value = v2;
+          addEvent('param_change', { memoryNo, memoryName: memories.get(memoryNo)?.name, step: i + 1, sub: null, mode: steps[i].mode, path: k, label: prm.label, oldValue: old, newValue: fmt(prm) }, user);
+          return { path: k, ok: true, display: fmt(prm) };
+        }
         let n = String(v).trim().toUpperCase() === 'OFF' ? null : Number(String(v).replace('%', '')) / (String(v).includes('%') ? 100 : 1);
         if (n !== null && (Number.isNaN(n) || n < prm.min || n > prm.max)) return { path: k, ok: false, error: `ต้องอยู่ระหว่าง ${prm.min} – ${prm.max}` };
         prm.value = n === null ? 'OFF' : n;
@@ -246,7 +309,7 @@ const server = https.createServer({ key: fs.readFileSync(keyFile), cert: certPem
   if (m === 'GET' && (mm = p.match(/^\/steps\/(\d+)\/waves$/))) {
     const s = steps[Number(mm[1]) - 1];
     if (!s) return err(res, 400, 'ไม่มี step นี้');
-    if (s.mode !== 'IWT') return err(res, 400, `step ${mm[1]} เป็น ${s.mode} — กราฟ waveform ใช้กับ IWT / IWT COMPARE`);
+    if (s.mode !== 'IWT' && s.mode !== 'ICOMPARE') return err(res, 400, `step ${mm[1]} เป็น ${s.mode} — กราฟ waveform ใช้กับ IWT / IWT COMPARE`);
     return send(res, 200, { mode: 'IWT', sample: sampleWave, last: lastWave });
   }
   if (m === 'POST' && p === '/hv/prepare') {
