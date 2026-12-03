@@ -59,7 +59,8 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
   const [dialog, setDialog] = useState(null); // { title, body, okText, danger, resolve }
   const [form, setForm] = useState(null); // ลงทะเบียน / แก้เครื่อง
   const [keyShow, setKeyShow] = useState(null); // { apiKey, stationId, name }
-  const [serverCert, setServerCert] = useState(null); // { sha256, validTo } ของหน้าเว็บ — คอมเทส pin ค่านี้
+  const [serverCert, setServerCert] = useState(null);
+  const [q, setQ] = useState(""); // ค้นหาเครื่อง (ชื่อ / IP / Line) // { sha256, validTo } ของหน้าเว็บ — คอมเทส pin ค่านี้
   const selRef = useRef(selId);
 
   // เปลี่ยนเครื่อง → ล้างข้อมูลของเครื่องเดิม
@@ -273,6 +274,14 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
 
   const copy = (t) => navigator.clipboard?.writeText(t).then(() => toast("คัดลอกแล้ว"), () => toast("คัดลอกไม่ได้ — เลือกแล้วกด Ctrl+C", true));
 
+  // จัดกลุ่มเครื่องตาม Line (Line มาจากคอมเทส) — รองรับหลายสิบเครื่อง
+  const needle = q.trim().toLowerCase();
+  const groups = Object.entries(
+    stations
+      .filter((s) => !needle || [s.name, s.ip, s.line, s.location].some((v) => String(v || "").toLowerCase().includes(needle)))
+      .reduce((acc, s) => ((acc[s.line || "ไม่ระบุ Line"] ||= []).push(s), acc), {})
+  ).sort(([a], [b]) => (a === "ไม่ระบุ Line") - (b === "ไม่ระบุ Line") || a.localeCompare(b, "th", { numeric: true }));
+
   if (!allowed) {
     return (
       <div className={`min-h-screen flex items-center justify-center p-6 ${isDarkMode ? "bg-[#0F172A] text-slate-100" : "bg-gray-50 text-gray-800"}`}>
@@ -312,23 +321,44 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
             <button className={`${u.btn} !py-1 !text-xs`} onClick={() => setForm({ name: "", ip: "", port: 8443, line: "", location: "" })}>+ เพิ่ม</button>
           </div>
           {stations.length === 0 && <div className="text-xs text-gray-400">ยังไม่มีเครื่อง — กด + เพิ่ม</div>}
-          <div className="space-y-2">
-            {stations.map((s) => (
-              <button
-                key={s.id}
-                onClick={() => selectStation(s.id)}
-                className={`w-full text-left rounded-xl border px-3 py-2 ${s.id === selId ? "border-blue-500 bg-blue-500/10" : isDarkMode ? "border-slate-700" : "border-gray-200"}`}
-              >
-                <div className="flex items-center gap-2">
-                  <span className={`w-2.5 h-2.5 rounded-full ${s.online ? "bg-emerald-500" : "bg-rose-500"}`} />
-                  <span className="font-bold text-sm">{s.name}</span>
+          {stations.length > 0 && (
+            <>
+              <div className="text-[11px] text-gray-400 mb-2">
+                online <b className="text-emerald-500">{stations.filter((s) => s.online).length}</b> / {stations.length} เครื่อง
+              </div>
+              {stations.length > 5 && (
+                <input className={`${u.input} w-full !py-1.5 mb-2`} placeholder="ค้นหา ชื่อ / IP / Line" value={q} onChange={(e) => setQ(e.target.value)} />
+              )}
+            </>
+          )}
+          <div className="space-y-3 max-h-[70vh] overflow-y-auto pr-1">
+            {groups.map(([line, list]) => (
+              <div key={line}>
+                <div className="text-[11px] font-bold text-gray-400 uppercase mb-1 flex justify-between">
+                  <span>{line}</span>
+                  <span>{list.filter((s) => s.online).length}/{list.length}</span>
                 </div>
-                <div className="text-[11px] text-gray-400 font-mono">{s.ip}:{s.port}</div>
-                <div className="text-[11px] text-gray-400">
-                  {s.line || ""} {s.lastStatus?.mode ? `· ${s.lastStatus.mode}` : ""} {s.lastStatus?.memory ? `· #${s.lastStatus.memory.no}` : ""}
+                <div className="space-y-2">
+                  {list.map((s) => (
+                    <button
+                      key={s.id}
+                      onClick={() => selectStation(s.id)}
+                      className={`w-full text-left rounded-xl border px-3 py-2 ${s.id === selId ? "border-blue-500 bg-blue-500/10" : isDarkMode ? "border-slate-700" : "border-gray-200"}`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${s.online ? "bg-emerald-500" : "bg-rose-500"}`} />
+                        <span className="font-bold text-sm truncate">{s.name}</span>
+                      </div>
+                      <div className="text-[11px] text-gray-400 font-mono">{s.ip}:{s.port}</div>
+                      <div className="text-[11px] text-gray-400">
+                        {s.lastStatus?.mode || ""} {s.lastStatus?.memory ? `· #${s.lastStatus.memory.no}` : ""}
+                      </div>
+                    </button>
+                  ))}
                 </div>
-              </button>
+              </div>
             ))}
+            {stations.length > 0 && groups.length === 0 && <div className="text-xs text-gray-400">ไม่พบเครื่องที่ค้นหา</div>}
           </div>
           <div className={`mt-3 pt-3 border-t text-[11px] ${u.row}`}>
             <div className="font-bold text-gray-400">Server cert SHA-256 (ใส่ที่คอมเทส)</div>
@@ -352,7 +382,10 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
                   <div className="mr-auto">
                     <div className="flex items-center gap-2">
                       <h2 className="text-xl font-bold">{sel.name}</h2>
-                      <span className="text-xs font-mono text-gray-400">{sel.ip}:{sel.port}</span>
+                      {sel.line && <span className="px-2 py-0.5 rounded-lg text-xs font-bold bg-slate-500/15 text-gray-500">{sel.line}</span>}
+                      <span className="text-xs font-mono text-gray-400" title={sel.fromStation ? "IP / ชื่อ / Line ส่งมาจากคอมเทสเอง (เปลี่ยน IP แล้วตามเอง)" : ""}>
+                        {sel.ip}:{sel.port}{sel.fromStation ? " · จากคอมเทส" : ""}
+                      </span>
                       {status?.mode && (
                         <span className={`px-2 py-0.5 rounded-lg text-xs font-bold ${status.mode === "Auto" ? "bg-emerald-500/15 text-emerald-500" : "bg-blue-500/15 text-blue-500"}`}>{status.mode}</span>
                       )}
@@ -377,9 +410,14 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
                     )}
                     {status?.warning && <div className="mt-1 text-sm font-bold text-amber-500">⚠ {status.warning}</div>}
                     {!sel.online && <div className="text-xs text-gray-400 mt-1">ไม่ได้รับ heartbeat ตั้งแต่ {fmtTime(sel.lastSeen) || "ลงทะเบียน"}</div>}
+                    {sel.online && sel.lastSeen && (
+                      <div className="text-[11px] text-gray-400 mt-1">
+                        heartbeat ล่าสุด {fmtTime(sel.lastSeen)}{sel.heartbeatSec ? ` (ทุก ${Math.round(sel.heartbeatSec / 60) || 1} นาที)` : ""}
+                      </div>
+                    )}
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    <button className={u.btn} onClick={() => setForm({ id: sel.id, name: sel.name, ip: sel.ip, port: sel.port, line: sel.line || "", location: sel.location || "", oldSha: sel.certSha256 })}>แก้ไขเครื่อง</button>
+                    <button className={u.btn} onClick={() => setForm({ id: sel.id, name: sel.name, ip: sel.ip, port: sel.port, line: sel.line || "", location: sel.location || "", oldSha: sel.certSha256, fromStation: sel.fromStation })}>แก้ไขเครื่อง</button>
                     <button className={u.btn} onClick={() => rotateKey(sel)}>API key ใหม่</button>
                     <button className={u.btn} onClick={() => removeStation(sel)}>ลบเครื่อง</button>
                   </div>
@@ -434,10 +472,15 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
       {form && (
         <Modal title={form.id ? `แก้ไขเครื่อง ${form.name}` : "เพิ่มเครื่อง (คอมเทส)"} dark={isDarkMode} onClose={() => setForm(null)}>
           <div className="grid grid-cols-2 gap-3 text-sm">
-            <div className="col-span-2"><div className={u.lbl}>ชื่อเครื่อง</div><input className={`${u.input} w-full`} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
+            {form.fromStation && (
+              <div className="col-span-2 text-xs rounded-lg px-3 py-2 bg-blue-500/10 text-blue-600">
+                ชื่อ / Line / IP กำหนดที่คอมเทส (ตั้งค่า → ทั่วไป) แล้วส่งมาเอง — IP เปลี่ยน (DHCP) server ตามให้อัตโนมัติ ไม่ต้องแก้ที่นี่
+              </div>
+            )}
+            <div className="col-span-2"><div className={u.lbl}>ชื่อเครื่อง</div><input className={`${u.input} w-full disabled:opacity-60 disabled:cursor-not-allowed`} value={form.name} disabled={form.fromStation} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
             <div><div className={u.lbl}>IP คอมเทส (WiFi)</div><input className={`${u.input} w-full`} value={form.ip} onChange={(e) => setForm({ ...form, ip: e.target.value, probe: null })} /></div>
             <div><div className={u.lbl}>Port HTTPS</div><input className={`${u.input} w-full`} value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value, probe: null })} /></div>
-            <div><div className={u.lbl}>Line</div><input className={`${u.input} w-full`} value={form.line} onChange={(e) => setForm({ ...form, line: e.target.value })} /></div>
+            <div><div className={u.lbl}>Line</div><input className={`${u.input} w-full disabled:opacity-60 disabled:cursor-not-allowed`} value={form.line} disabled={form.fromStation} onChange={(e) => setForm({ ...form, line: e.target.value })} /></div>
             <div><div className={u.lbl}>ตำแหน่ง</div><input className={`${u.input} w-full`} value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></div>
           </div>
           <div className="mt-4">

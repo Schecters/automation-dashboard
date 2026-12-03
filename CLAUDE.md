@@ -199,6 +199,11 @@ git push
   - เก็บเฉพาะการเปลี่ยน parameter / memory / โหมด / ค่า PLC + ผลเทส + OEE รายนาที — log TX/RX ละเอียดอยู่ที่คอมเทสเท่านั้น
   - วัน / กะ ของสรุป / OEE ใช้ 07:40-19:40 / 19:40-07:40 เหมือน MES (`workShiftOf` ใน `routes/chroma.js`)
   - คอมเทสส่ง `X-Station-Id` = **เลข id** ของ `chroma_stations` (ใส่ชื่อ = 401) · หน้าลงทะเบียนแสดง "Station ID = <ตัวเลข>"
+  - **IP / port / ชื่อ / Line มาจากคอมเทส** (DHCP เปลี่ยน IP ทุก ~3 เดือน): heartbeat ส่ง `{ ip, port, name, line, heartbeatSec }` → server อัปเดต `chroma_stations` เมื่อค่าเปลี่ยน
+    + ต่อ SSE ใหม่ไป IP ใหม่ (`routes/chroma.js` heartbeat) — ปลอดภัยเพราะต้องมี API key และ request ไปคอมเทสยัง pin cert เดิม
+    ลงทะเบียนครั้งแรกยังกรอก IP เอง · หน้าเว็บ: ชื่อ / Line อ่านอย่างเดียวเมื่อคอมเทสส่งมาแล้ว (`fromStation`), รายการเครื่องจัดกลุ่มตาม Line + ค้นหา
+    heartbeat ค่าเริ่ม **ทุก 5 นาที** (ตั้งที่คอมเทส 1-30 นาที, สุ่ม ±20%) + ส่งทันทีตอนเปิดโปรแกรม / IP เปลี่ยน / บันทึกค่าตั้ง · online = เงียบไม่เกิน 2.5 รอบ
+  - **ไม่ใช้ SN** (เครื่องนี้ไม่สแกน SN) — หน้าเว็บ / คอมเทสไม่มีช่อง SN แล้ว (คอลัมน์ `sn` ใน DB / API `/start` ยังรับได้ เผื่อใช้ภายหลัง)
   - **certificate ของหน้าเว็บ 5173 ต้องคงที่** เพราะคอมเทส pin SHA-256 ของ server ไว้ (ช่อง "Server cert SHA-256")
     `vite.config.js` ใช้ `HTTPS_KEY_FILE` / `HTTPS_CERT_FILE` (.env) หรือ `<โฟลเดอร์แม่ของโปรเจกต์>\certs\dashboard.key|crt`
     (บน server = `C:\Website\certs\`) — ไม่มีไฟล์ = ถอยไปใช้ basicSsl (cert เปลี่ยนทุก 30 วัน → คอมเทสส่งไม่ได้เมื่อหมดอายุ)

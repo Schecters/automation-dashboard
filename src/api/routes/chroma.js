@@ -21,7 +21,12 @@ const router = express.Router();
 const ROLES = ['admin', 'me'];
 const auth = [authenticateToken, requireRoles(...ROLES)];
 const T = 'automation_lines';
-const ONLINE_MS = 90 * 1000; // heartbeat ทุก 30 วิ → เกิน 90 วิ = offline
+const ONLINE_MS = 90 * 1000; // คอมเทสรุ่นเก่า heartbeat ทุก 30 วิ → เกิน 90 วิ = offline
+// คอมเทสส่ง heartbeatSec มาด้วย (ค่าเริ่ม 5 นาที) → offline เมื่อเงียบเกิน 2.5 รอบ
+const onlineMs = (s) => {
+  const sec = Number(s.last_status?.heartbeat?.heartbeatSec);
+  return Number.isFinite(sec) && sec > 0 ? sec * 2500 : ONLINE_MS;
+};
 const MAX_RANGE_DAYS = 93;
 
 const fail = (res, status, message) => res.status(status).json({ success: false, message });
@@ -54,7 +59,10 @@ const publicStation = (s) => ({
   certSha256: s.cert_sha256,
   plcConfig: s.plc_config,
   lastSeen: s.last_seen,
-  online: !!s.last_seen && Date.now() - new Date(s.last_seen).getTime() < ONLINE_MS,
+  online: !!s.last_seen && Date.now() - new Date(s.last_seen).getTime() < onlineMs(s),
+  heartbeatSec: Number(s.last_status?.heartbeat?.heartbeatSec) || null,
+  // IP / ชื่อ / Line มาจากคอมเทส (heartbeat) — หน้าเว็บแสดงเป็นอ่านอย่างเดียว
+  fromStation: !!(s.last_status?.heartbeat && (s.last_status.heartbeat.name || s.last_status.heartbeat.line)),
   lastStatus: s.last_status,
   createdBy: s.created_by,
   createdAt: s.created_at,
@@ -421,14 +429,35 @@ router.post('/api/chroma/ingest', authStation, async (req, res) => {
   res.json({ accepted });
 });
 
+// คอมเทสเป็นผู้กำหนด IP / port / ชื่อ / Line ของตัวเอง (DHCP เปลี่ยน IP ทุก ~3 เดือน → server ตามเอง)
+//  ปลอดภัย: ต้องมี API key ถูก (authStation) และ request ไปคอมเทสยัง pin cert SHA-256 เดิม → IP ปลอมต่อไม่ได้
+const clip = (v, n) => (v === undefined || v === null ? '' : String(v).trim().slice(0, n));
 router.post('/api/chroma/heartbeat', authStation, async (req, res) => {
   const b = req.body && typeof req.body === 'object' ? req.body : {};
-  await pool
-    .query(`UPDATE ${T}.chroma_stations SET last_seen = NOW(), last_status = COALESCE(last_status, '{}'::jsonb) || $2::jsonb WHERE id = $1`, [
-      req.station.id,
+  const s = req.station;
+  const next = {
+    ip: validHost(b.ip) ? String(b.ip) : s.ip,
+    port: validPort(b.port) ? Number(b.port) : s.port,
+    name: clip(b.name, 100) || s.name,
+    line: b.line !== undefined ? clip(b.line, 100) || null : s.line,
+  };
+  const changed = next.ip !== s.ip || next.port !== Number(s.port) || next.name !== s.name || (next.line ?? null) !== (s.line ?? null);
+  try {
+    if (changed) {
+      await pool.query(`UPDATE ${T}.chroma_stations SET ip = $2, port = $3, name = $4, line = $5 WHERE id = $1`, [s.id, next.ip, next.port, next.name, next.line]);
+      if (next.ip !== s.ip || next.port !== Number(s.port)) {
+        console.log(`🔁 chroma station ${s.id} (${next.name}) เปลี่ยนที่อยู่ ${s.ip}:${s.port} → ${next.ip}:${next.port}`);
+      }
+      stationCache.delete(s.id);
+      restartWatch(s.id);
+    }
+    await pool.query(`UPDATE ${T}.chroma_stations SET last_seen = NOW(), last_status = COALESCE(last_status, '{}'::jsonb) || $2::jsonb WHERE id = $1`, [
+      s.id,
       JSON.stringify({ heartbeat: { ...b, at: new Date().toISOString() } }),
-    ])
-    .catch((err) => console.error('chroma heartbeat:', err.message));
+    ]);
+  } catch (err) {
+    console.error('chroma heartbeat:', err.message);
+  }
   res.json({ ok: true });
 });
 

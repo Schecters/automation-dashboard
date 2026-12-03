@@ -60,7 +60,8 @@ const fail = (res, status, message) => res.status(status).json({ success: false,
 const publicStation = () => ({
   id: station.id, name: station.name, ip: station.ip, port: station.port, line: station.line, location: station.location,
   certSha256: station.cert_sha256, plcConfig: null, lastSeen: station.last_seen,
-  online: !!station.last_seen && Date.now() - station.last_seen.getTime() < 90000, lastStatus: station.last_status,
+  online: !!station.last_seen && Date.now() - station.last_seen.getTime() < (station.heartbeatSec ? station.heartbeatSec * 2500 : 90000),
+  lastStatus: station.last_status, heartbeatSec: station.heartbeatSec || null, fromStation: !!station.fromStation,
   createdBy: 'dev', createdAt: null,
 });
 const getStation = (id) => (Number(id) === station.id ? station : null);
@@ -173,7 +174,21 @@ app.post('/api/chroma/ingest', stationAuth, (req, res) => {
   station.last_seen = new Date();
   res.json({ accepted });
 });
+// เหมือน service จริง: คอมเทสกำหนด IP / port / ชื่อ / Line เอง
 app.post('/api/chroma/heartbeat', stationAuth, (req, res) => {
+  const b = req.body || {};
+  const ip = /^[0-9a-zA-Z.\-]{1,63}$/.test(String(b.ip || '')) ? String(b.ip) : station.ip;
+  const port = Number.isInteger(Number(b.port)) && Number(b.port) > 0 && Number(b.port) < 65536 ? Number(b.port) : station.port;
+  if (ip !== station.ip || port !== station.port) {
+    console.log(`🔁 คอมเทสเปลี่ยนที่อยู่ ${station.ip}:${station.port} → ${ip}:${port}`);
+    Object.assign(station, { ip, port });
+    closeStream?.();
+    closeStream = null;
+  }
+  if (b.name) station.name = String(b.name).slice(0, 100);
+  if (b.line !== undefined) station.line = String(b.line || '').slice(0, 100) || null;
+  station.heartbeatSec = Number(b.heartbeatSec) || null;
+  station.fromStation = !!(b.name || b.line);
   station.last_seen = new Date();
   res.json({ ok: true });
 });

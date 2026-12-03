@@ -43,6 +43,7 @@ const MODE_LABEL = {
 };
 const MODES = Object.keys(MODE_LABEL);
 const SCANNERS = Number(args.scanners || 0);
+const HB_SEC = Number(args['heartbeat-sec'] || 60);
 const P = (path, label, unit, kind, min, max, value, section, extra = {}) => ({ path, label, unit, kind, min, max, section, value, ...extra });
 const CH_NOTE = 'เช่น (@1(1,3)) = Internal CH1, CH3 / (@2(1:4)) = Scanner1 CH1-4';
 const hiLo = (hi = '(@1(1))', lo = '(@1(2))') => [
@@ -103,7 +104,7 @@ const stepDef = (i) => ({
     percent: !!p.percent, tokens: p.tokens || [], choices: [], section: p.section, note: p.note || '', display: fmt(p), edit: fmt(p), error: null })),
 });
 const status = () => ({
-  stationId: STATION_ID || null, name: 'MOCK-01', version: 'mock-1.0', mode, state, busy: null, warning: null,
+  stationId: STATION_ID || null, name: args.name || 'MOCK-01', line: args.line || 'LINE-DEV', ip: args.ip || '127.0.0.1', port: PORT, version: 'mock-1.0', mode, state, busy: null, warning: null,
   connected: { chroma: true, plc: true, server: !!SERVER }, idn: { raw: 'Chroma,19036,MOCK,3.04', firmware: '3.04' },
   memory: { no: memoryNo, name: memories.get(memoryNo)?.name || '', steps: steps.length },
   plc: { heartbeat: Math.floor(Date.now() / 1000) % 32768, start: 0, busy: state === 'Running' ? 1 : 0, done: 0, error: 0 },
@@ -150,10 +151,12 @@ if (SERVER) {
       console.log('ingest error', e.message);
     }
   }, 3000);
-  const hb = () => postServer('/api/chroma/heartbeat', { version: 'mock-1.0', port: PORT, mode, state, memory: status().memory, outboxPending: outbox.length })
+  // คอมเทสเป็นผู้กำหนด IP / ชื่อ / Line (--ip --name --line) · --heartbeat-sec (ค่าเริ่ม 60 ในโหมดทดสอบ, คอมเทสจริง 5 นาที)
+  const hb = () => postServer('/api/chroma/heartbeat', { version: 'mock-1.0', ip: args.ip || '127.0.0.1', port: PORT, name: args.name || 'MOCK-01', line: args.line || 'LINE-DEV',
+    heartbeatSec: HB_SEC, mode, state, memory: status().memory, outboxPending: outbox.length })
     .then((r) => console.log('heartbeat', r.status)).catch((e) => console.log('heartbeat error', e.message));
   hb();
-  setInterval(hb, 30000);
+  setInterval(hb, HB_SEC * 1000);
 }
 
 // ---------- เทสจำลอง ----------

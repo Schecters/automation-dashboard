@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { station, fmtRaw, ui } from "./chromaApi";
 
-// ⚡ ทดสอบจากเว็บ (โหมด Manual): SN → START (ยืนยันไฟแรงสูง + token) → ค่าสด → ผลราย step / STOP ได้ตลอด
+// ⚡ ทดสอบจากเว็บ (โหมด Manual): START (ยืนยันไฟแรงสูง + token) → ค่าสด → ผลราย step / STOP ได้ตลอด
 //  โหมด Auto (PLC สั่ง): ปุ่ม START ปิด แต่ดูค่าสด / ผล และกด STOP ได้
 const RESULT_CLS = {
   PASS: "bg-emerald-500/15 text-emerald-500",
@@ -27,7 +27,6 @@ const liveValues = (live) => {
 
 export default function ChromaTest({ stationId, status, live, lastRun, isDarkMode, ask, hvConfirm, onStop, toast }) {
   const u = ui(isDarkMode);
-  const [sn, setSn] = useState("");
   const [busy, setBusy] = useState(false);
   const auto = status?.mode === "Auto";
   // กำลังทำงาน = เทส / งานจ่ายไฟ (Disconnected / Connecting ไม่นับ แต่ START ก็กดไม่ได้เพราะยังไม่ Idle)
@@ -38,12 +37,12 @@ export default function ChromaTest({ stationId, status, live, lastRun, isDarkMod
   const start = async () => {
     const token = await hvConfirm(
       `เริ่มเทส — memory #${status?.memory?.no ?? "?"} ${status?.memory?.name ?? ""}`,
-      <p>SN: <b>{sn || "(ไม่ระบุ)"}</b> · {status?.memory?.steps ?? "?"} step</p>
+      <p>{status?.memory?.steps ?? "?"} step</p>
     );
     if (!token) return;
     setBusy(true);
     try {
-      await station(stationId, "/start", { method: "POST", body: { token, sn } });
+      await station(stationId, "/start", { method: "POST", body: { token } });
       toast("เริ่มเทสแล้ว");
     } catch (e) {
       toast(e.message, true);
@@ -85,10 +84,7 @@ export default function ChromaTest({ stationId, status, live, lastRun, isDarkMod
               ))}
             </div>
           </div>
-          <div className="flex-1 min-w-[200px]">
-            <div className={u.lbl}>SN / ป้ายของรอบนี้ (ไม่บังคับ)</div>
-            <input className={`${u.input} w-full`} value={sn} onChange={(e) => setSn(e.target.value)} disabled={auto} placeholder={auto ? "โหมด Auto — PLC เป็นผู้สั่ง" : ""} />
-          </div>
+          {auto && <div className="flex-1 min-w-[200px] text-sm text-gray-400">โหมด Auto — PLC เป็นผู้สั่งเริ่มเทส</div>}
           <button className={`${u.primary} !px-8 !py-3 !text-base`} disabled={auto || !idle || busy} onClick={start}>START</button>
           <button className="px-8 py-3 rounded-xl text-base font-black bg-rose-600 hover:bg-rose-700 text-white" onClick={onStop}>STOP</button>
         </div>
@@ -123,7 +119,7 @@ export default function ChromaTest({ stationId, status, live, lastRun, isDarkMod
               <ResultBadge r={lastRun.result} big />
               <div className="text-sm">
                 {lastRun.failStep ? <div>FAIL ที่ step <b>{lastRun.failStep}</b> {lastRun.failText || ""} <span className="font-mono text-gray-400">{lastRun.failCode || ""}</span></div> : null}
-                <div className="text-gray-400">{lastRun.sn ? `SN ${lastRun.sn} · ` : ""}memory #{lastRun.memoryNo ?? ""} {lastRun.memoryName ?? ""}</div>
+                <div className="text-gray-400">memory #{lastRun.memoryNo ?? ""} {lastRun.memoryName ?? ""}</div>
                 {status?.today && <div className="text-gray-400">วันนี้ {status.today.total} ชิ้น · PASS {status.today.pass} · FAIL {status.today.fail}</div>}
               </div>
             </div>

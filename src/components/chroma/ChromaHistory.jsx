@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { chromaApi, todayBkk, addDays, workRange, SHIFT_LABEL, fmtTime, fmtRaw, downloadCsv, ui } from "./chromaApi";
 import { ResultBadge } from "./ChromaTest";
 
-// 📜 ประวัติ: สรุป PASS / FAIL, FAIL step บ่อยสุด (Pareto), ผลเทสราย SN, การแก้ parameter (ใคร / เมื่อไร / ค่าเดิม → ค่าใหม่)
+// 📜 ประวัติ: สรุป PASS / FAIL, FAIL step บ่อยสุด (Pareto), ผลเทสรายรอบ, การแก้ parameter (ใคร / เมื่อไร / ค่าเดิม → ค่าใหม่)
 const KIND_LABEL = {
   param: "แก้ค่า", memory_save: "บันทึก memory", memory_recall: "โหลด memory", step_delete: "ลบ step", step_insert: "แทรก step", step_mode: "เปลี่ยนโหมด step",
   sample_get: "SAMPLE GET", mode_change: "เปลี่ยนโหมด", plc_config: "ตั้งค่า PLC",
@@ -10,7 +10,7 @@ const KIND_LABEL = {
 
 export default function ChromaHistory({ stationId, stations, isDarkMode, refreshKey, toast }) {
   const u = ui(isDarkMode);
-  const [f, setF] = useState({ from: addDays(todayBkk(), -6), to: todayBkk(), shift: "", station: stationId || "", sn: "", result: "" });
+  const [f, setF] = useState({ from: addDays(todayBkk(), -6), to: todayBkk(), shift: "", station: stationId || "", result: "" });
   const [view, setView] = useState("summary");
   const [summary, setSummary] = useState(null);
   const [runs, setRuns] = useState(null);
@@ -24,7 +24,7 @@ export default function ChromaHistory({ stationId, stations, isDarkMode, refresh
     const base = `from=${encodeURIComponent(w.from)}&to=${encodeURIComponent(w.to)}${q.station ? `&station=${q.station}` : ""}`;
     return Promise.all([
       chromaApi(`/summary?${base}${q.shift ? `&shift=${q.shift}` : ""}`),
-      chromaApi(`/runs?${base}${q.result ? `&result=${q.result}` : ""}${q.sn ? `&sn=${encodeURIComponent(q.sn)}` : ""}&limit=2000`),
+      chromaApi(`/runs?${base}${q.result ? `&result=${q.result}` : ""}&limit=2000`),
       chromaApi(`/param-changes?${base}`),
     ])
       .then(([s, r, c]) => {
@@ -62,8 +62,8 @@ export default function ChromaHistory({ stationId, stations, isDarkMode, refresh
         (changes || []).map((c) => [fmtTime(c.at), c.station_name, c.employee_name || c.employee_id, c.source, KIND_LABEL[c.kind] || c.kind,
           c.memory_no ? `#${c.memory_no} ${c.memory_name || ""}` : "", c.step ?? "", c.mode, c.label || c.path, c.old_value, c.new_value]));
     } else {
-      downloadCsv(`chroma_runs_${tag}.csv`, ["เวลาจบ", "เครื่อง", "SN", "memory", "ผล", "FAIL step", "fail code", "สาเหตุ", "ที่มา"],
-        (runs || []).map((r) => [fmtTime(r.ended_at), r.station_name, r.sn, r.memory_no ? `#${r.memory_no} ${r.memory_name || ""}` : "", r.result,
+      downloadCsv(`chroma_runs_${tag}.csv`, ["เวลาจบ", "เครื่อง", "memory", "ผล", "FAIL step", "fail code", "สาเหตุ", "ที่มา"],
+        (runs || []).map((r) => [fmtTime(r.ended_at), r.station_name, r.memory_no ? `#${r.memory_no} ${r.memory_name || ""}` : "", r.result,
           r.fail_step ?? "", r.fail_code ?? "", r.fail_text ?? "", r.source]));
     }
   };
@@ -88,7 +88,6 @@ export default function ChromaHistory({ stationId, stations, isDarkMode, refresh
             {stations.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
         </div>
-        <div><div className={u.lbl}>SN</div><input className={`${u.input} w-36`} value={f.sn} onChange={set("sn")} /></div>
         <div>
           <div className={u.lbl}>ผล</div>
           <select className={u.input} value={f.result} onChange={set("result")}><option value="">ทั้งหมด</option><option>PASS</option><option>FAIL</option><option>ABORT</option></select>
@@ -177,13 +176,12 @@ export default function ChromaHistory({ stationId, stations, isDarkMode, refresh
         {view === "runs" && runs && (
           <div className="overflow-x-auto max-h-[600px]">
             <table className="w-full">
-              <thead><tr>{["เวลาจบ", "เครื่อง", "SN", "memory", "ผล", "FAIL step", "สาเหตุ", "ที่มา"].map((h) => <th key={h} className={u.th}>{h}</th>)}</tr></thead>
+              <thead><tr>{["เวลาจบ", "เครื่อง", "memory", "ผล", "FAIL step", "สาเหตุ", "ที่มา"].map((h) => <th key={h} className={u.th}>{h}</th>)}</tr></thead>
               <tbody>
                 {runs.map((r) => (
                   <tr key={r.id} className={`border-t cursor-pointer hover:bg-blue-500/5 ${u.row}`} onClick={() => openRun(r.id)}>
                     <td className={u.td}>{fmtTime(r.ended_at)}</td>
                     <td className={u.td}>{r.station_name}</td>
-                    <td className={`${u.td} font-mono`}>{r.sn}</td>
                     <td className={u.td}>{r.memory_no ? `#${r.memory_no} ${r.memory_name || ""}` : ""}</td>
                     <td className={u.td}><ResultBadge r={r.result} /></td>
                     <td className={u.td}>{r.fail_step || ""}</td>
@@ -228,7 +226,7 @@ export default function ChromaHistory({ stationId, stations, isDarkMode, refresh
             <div className="flex justify-between items-start mb-3">
               <div>
                 <h3 className={`text-lg font-bold ${u.text}`}>รอบเทส #{detail.run.id} <ResultBadge r={detail.run.result} /></h3>
-                <div className="text-sm text-gray-400">{fmtTime(detail.run.ended_at)} · SN {detail.run.sn || "-"} · memory #{detail.run.memory_no} {detail.run.memory_name} · {detail.run.source}</div>
+                <div className="text-sm text-gray-400">{fmtTime(detail.run.ended_at)} · memory #{detail.run.memory_no} {detail.run.memory_name} · {detail.run.source}</div>
               </div>
               <button className={u.btn} onClick={() => setDetail(null)}>ปิด</button>
             </div>
