@@ -17,7 +17,11 @@ const MODES = [
 ];
 const isChan = (p) => p.kind === "Channel";
 // เทียบค่าที่แก้กับค่าเดิม (channel เทียบแบบไม่สนรูปแบบ 1,2 / 1:2)
-const isEdited = (p, v) => (isChan(p) ? !sameChannels(v, p.edit ?? "") : v !== (p.edit ?? ""));
+// ช่องเปอร์เซ็นต์: แสดง / พิมพ์แค่ตัวเลข (10 = 10%) ตัว % อยู่ท้ายช่อง — ส่งให้คอมเทสเป็น "10%"
+const stripPct = (v) => String(v ?? "").replace(/\s*%\s*$/, "");
+const withPct = (v) => (/^\s*[-+]?\d*\.?\d+\s*$/.test(String(v ?? "")) ? `${String(v).trim()}%` : String(v ?? "").trim());
+const isEdited = (p, v) =>
+  isChan(p) ? !sameChannels(v, p.edit ?? "") : p.percent ? stripPct(v).trim() !== stripPct(p.edit) : v !== (p.edit ?? "");
 // Pulse ของ IWT = "judge.dummy" เช่น 6.3 = ตัดสิน 6 ครั้ง, ยิงหลอก 3 ครั้ง
 const splitPulse = (v) => {
   const n = Number(String(v ?? "").trim());
@@ -29,7 +33,7 @@ const splitPulse = (v) => {
 function hint(p) {
   const parts = [];
   if (p.min != null || p.max != null) {
-    const f = (v) => (p.percent ? `${(v * 100).toFixed(1)}%` : eng(v) + (p.unit || ""));
+    const f = (v) => (p.percent ? `${(v * 100).toFixed(1)}%` : p.kind === "Int" ? String(v) + (p.unit || "") : eng(v) + (p.unit || ""));
     parts.push(`ช่วง ${p.min != null ? f(p.min) : "…"} – ${p.max != null ? f(p.max) : "…"}`);
   }
   if (p.tokens && p.tokens.length) parts.push(`หรือ ${p.tokens.join(" / ")}`);
@@ -47,7 +51,7 @@ function StepCard({ s, stationId, locked, scanners, isDarkMode, ask, hvConfirm, 
   const [showWave, setShowWave] = useState(false);
   const isImpulse = IMPULSE.includes(s.mode);
 
-  const valueOf = (p) => (edits[p.path] !== undefined ? edits[p.path] : p.edit ?? "");
+  const valueOf = (p) => (edits[p.path] !== undefined ? edits[p.path] : p.percent ? stripPct(p.edit) : p.edit ?? "");
   const changed = s.params.filter((p) => p.kind !== "ReadOnly" && edits[p.path] !== undefined && isEdited(p, edits[p.path]));
   const chHigh = s.params.find((p) => p.path.toUpperCase() === "CHAN:HIGH" && isChan(p));
   const chLow = s.params.find((p) => p.path.toUpperCase() === "CHAN:LOW" && isChan(p));
@@ -68,7 +72,7 @@ function StepCard({ s, stationId, locked, scanners, isDarkMode, ask, hvConfirm, 
     if (!changed.length) return toast("ยังไม่ได้แก้ค่าใด");
     const emptyCh = changed.find((p) => isChan(p) && !String(valueOf(p)).trim());
     if (emptyCh) return toast(`${emptyCh.label}: ต้องเลือกอย่างน้อย 1 channel`, true);
-    const values = Object.fromEntries(changed.map((p) => [p.path, valueOf(p)]));
+    const values = Object.fromEntries(changed.map((p) => [p.path, p.percent ? withPct(valueOf(p)) : valueOf(p)]));
     const ok = await ask({
       title: `เขียน STEP ${key} ลงเครื่อง?`,
       body: (
@@ -225,7 +229,15 @@ function StepCard({ s, stationId, locked, scanners, isDarkMode, ask, hvConfirm, 
     const listId = p.tokens && p.tokens.length ? `tok-${stationId}-${key}-${p.path}` : undefined;
     return (
       <>
-        <input className={cls} value={v} disabled={dis} list={listId} autoComplete="off" onChange={(e) => set(e.target.value)} />
+        {p.percent ? (
+          <div className="relative">
+            <input className={`${cls} pr-8`} value={v} disabled={dis} list={listId} autoComplete="off" inputMode="decimal"
+              onChange={(e) => set(stripPct(e.target.value))} />
+            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm font-bold text-gray-400 pointer-events-none">%</span>
+          </div>
+        ) : (
+          <input className={cls} value={v} disabled={dis} list={listId} autoComplete="off" onChange={(e) => set(e.target.value)} />
+        )}
         {listId && <datalist id={listId}>{p.tokens.map((t) => <option key={t} value={t} />)}</datalist>}
       </>
     );
@@ -483,7 +495,7 @@ export default function ChromaSteps({ stationId, status, isDarkMode, ask, hvConf
           <div>
             <h3 className={`text-lg font-bold ${u.text}`}>Step การเทส (ค่าที่ใช้งานอยู่ในเครื่อง)</h3>
             <p className="text-xs text-gray-400 mt-1">
-              แก้ค่าในช่อง (สีเหลือง = แก้แล้วยังไม่เขียน) → "เขียนลงเครื่อง" ส่งเฉพาะช่องที่เปลี่ยน · ใส่ prefix ได้ เช่น 1.5k, 3m, 50M, OFF, CONT, KEY, 10%
+              แก้ค่าในช่อง (สีเหลือง = แก้แล้วยังไม่เขียน) → "เขียนลงเครื่อง" ส่งเฉพาะช่องที่เปลี่ยน · ใส่ prefix ได้ เช่น 1.5k, 3m, 50M, OFF, CONT, KEY · ช่อง % พิมพ์แค่ตัวเลข (10 = 10%)
               · ถ้าจะเก็บถาวรต้องกด "บันทึกทับ" memory
             </p>
           </div>

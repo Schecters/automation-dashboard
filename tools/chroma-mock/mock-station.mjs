@@ -297,7 +297,7 @@ const server = https.createServer({ key: fs.readFileSync(keyFile), cert: certPem
           addEvent('param_change', { memoryNo, memoryName: memories.get(memoryNo)?.name, step: i + 1, sub: null, mode: steps[i].mode, path: k, label: prm.label, oldValue: old, newValue: fmt(prm) }, user);
           return { path: k, ok: true, display: fmt(prm) };
         }
-        let n = String(v).trim().toUpperCase() === 'OFF' ? null : Number(String(v).replace('%', '')) / (String(v).includes('%') ? 100 : 1);
+        let n = String(v).trim().toUpperCase() === 'OFF' ? null : Number(String(v).replace('%', '')) / (prm.percent || String(v).includes('%') ? 100 : 1); // ช่อง % : 10 = 10%
         if (n !== null && (Number.isNaN(n) || n < prm.min || n > prm.max)) return { path: k, ok: false, error: `ต้องอยู่ระหว่าง ${prm.min} – ${prm.max}` };
         prm.value = n === null ? 'OFF' : n;
         addEvent('param_change', { memoryNo, memoryName: memories.get(memoryNo)?.name, step: i + 1, sub: null, mode: steps[i].mode, path: k, label: prm.label, oldValue: old, newValue: fmt(prm) }, user);
