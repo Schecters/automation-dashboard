@@ -188,7 +188,7 @@ export default function Home({ isDarkMode, setIsDarkMode }) {
       },
       {
         id: "chroma_tester",
-        label: "Chroma Tester",
+        label: "Test Config",
         category: "Engineering Tasks",
         // เครื่องทดสอบ Chroma 19036 ผ่านคอมเทส (สั่งจ่ายไฟได้) — API ตรวจ admin, me อีกชั้น / หน้าเต็มที่ /chroma
         roles: ["admin", "me"],

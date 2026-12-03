@@ -48,3 +48,4 @@ tools/chroma-mock/.cert/
 # certificate HTTPS ของ server (ถ้าวางไว้ใน repo) — ไฟล์ key เป็นความลับ
 certs/
 *.key
+tools/chroma-mock/.cert-thermistor/

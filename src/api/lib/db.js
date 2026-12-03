@@ -366,6 +366,8 @@ export const initDatabase = async () => {
         tester_fail INT DEFAULT 0,
         PRIMARY KEY (station_id, minute)
       );
+      -- ชนิดคอมเทส: chroma (Chroma 19036 Station) | thermistor (Themister_Real) — หน้า Test Config ใช้ร่วมกัน
+      ALTER TABLE automation_lines.chroma_stations ADD COLUMN IF NOT EXISTS kind VARCHAR(20) NOT NULL DEFAULT 'chroma';
     `);
 
     await pool.query(`

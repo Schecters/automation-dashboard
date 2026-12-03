@@ -6,7 +6,14 @@ const authHeaders = () => {
   return { Authorization: `Bearer ${token}` };
 };
 
-export async function chromaApi(path, { method = "GET", body } = {}) {
+export function chromaApi(path, opts) {
+  return request(`${BASE}${path}`, opts);
+}
+
+/** เรียก API อื่นของ Dashboard (เช่น /api/mes/molist) ด้วย token เดียวกัน */
+export const apiGet = (url) => request(url);
+
+async function request(url, { method = "GET", body } = {}) {
   const init = { method, headers: { ...authHeaders() } };
   if (body !== undefined) {
     init.headers["Content-Type"] = "application/json";
@@ -14,7 +21,7 @@ export async function chromaApi(path, { method = "GET", body } = {}) {
   }
   let res;
   try {
-    res = await fetch(`${BASE}${path}`, init);
+    res = await fetch(url, init);
   } catch {
     throw new Error("ติดต่อ server ไม่ได้");
   }

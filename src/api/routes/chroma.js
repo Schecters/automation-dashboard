@@ -7,7 +7,7 @@ import {
   newApiKey, encryptKey, decryptKey, sameKey, normFp, fetchCert, validHost, validPort,
   stationRequest, openStationEvents, StationError, serverCertInfo,
 } from '../lib/chromaStation.js';
-import { ALLOWED_QUERY, isAllowed, timeoutFor } from '../lib/chromaProxyRules.js';
+import { ALLOWED_QUERY, isAllowed, timeoutFor, normKind } from '../lib/chromaProxyRules.js';
 
 // ==========================================
 // 🔌 Chroma Tester (service chroma port 5006) — หน้า /chroma
@@ -51,6 +51,7 @@ const getStation = async (id, { fresh = false } = {}) => {
 
 const publicStation = (s) => ({
   id: s.id,
+  kind: normKind(s.kind),
   name: s.name,
   ip: s.ip,
   port: s.port,
@@ -136,15 +137,16 @@ const takeProbe = (probeId, user) => {
 // ขั้น 2: ผู้ใช้ยืนยัน fingerprint แล้ว → บันทึก + สร้าง API key (แสดงครั้งเดียว)
 router.post('/api/chroma/stations', auth, async (req, res) => {
   const { name, line = null, location = null, probeId } = req.body || {};
+  const kind = normKind(req.body?.kind);
   if (!String(name || '').trim()) return fail(res, 400, 'กรุณาตั้งชื่อเครื่อง');
   const p = takeProbe(probeId, req.user);
   if (!p) return fail(res, 400, 'ผลตรวจ certificate หมดอายุ — กด "ตรวจเครื่อง" ใหม่');
   try {
     const apiKey = newApiKey();
     const { rows } = await pool.query(
-      `INSERT INTO ${T}.chroma_stations (name, ip, port, line, location, api_key_enc, cert_sha256, cert_pem, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-      [String(name).trim(), p.ip, p.port, line, location, encryptKey(apiKey), p.sha256, p.pem, req.user.employee_id]
+      `INSERT INTO ${T}.chroma_stations (name, ip, port, line, location, api_key_enc, cert_sha256, cert_pem, created_by, kind)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+      [String(name).trim(), p.ip, p.port, line, location, encryptKey(apiKey), p.sha256, p.pem, req.user.employee_id, kind]
     );
     res.json({ success: true, station: publicStation(rows[0]), apiKey, stationId: rows[0].id });
   } catch (err) {
@@ -203,9 +205,9 @@ router.delete('/api/chroma/stations/:id', auth, async (req, res) => {
 router.all('/api/chroma/stations/:id/api/*path', auth, async (req, res) => {
   const parts = Array.isArray(req.params.path) ? req.params.path : [String(req.params.path || '')];
   const sub = '/' + parts.join('/');
-  if (!isAllowed(req.method, sub)) return fail(res, 404, 'ไม่มีคำสั่งนี้');
   const s = await getStation(req.params.id).catch(() => null);
   if (!s) return fail(res, 404, 'ไม่พบเครื่อง');
+  if (!isAllowed(normKind(s.kind), req.method, sub)) return fail(res, 404, 'ไม่มีคำสั่งนี้');
 
   const qs = new URLSearchParams();
   for (const k of ALLOWED_QUERY) if (req.query[k] !== undefined) qs.set(k, String(req.query[k]));
@@ -288,6 +290,8 @@ setInterval(() => {
 router.post('/api/chroma/stations/:id/watch', auth, async (req, res) => {
   const s = await getStation(req.params.id).catch(() => null);
   if (!s) return fail(res, 404, 'ไม่พบเครื่อง');
+  // คอมเทส Thermistor ไม่มี SSE /events — หน้าเว็บอ่าน /status เป็นรอบแทน
+  if (normKind(s.kind) !== 'chroma') return res.json({ success: true, streaming: false, polling: true });
   let w = watches.get(s.id);
   if (!w) {
     w = { viewers: new Map(), close: null, retry: null };
@@ -325,6 +329,7 @@ const KIND_OF = {
   param_change: 'param', memory_save: 'memory_save', memory_recall: 'memory_recall', step_delete: 'step_delete',
   sample_get: 'sample_get', mode_change: 'mode_change', plc_config: 'plc_config',
   step_insert: 'step_insert', step_mode: 'step_mode',
+  config_change: 'config', // Thermistor: แก้ค่าตั้งจากเว็บ / หน้าเครื่อง { path, label, oldValue, newValue }
 };
 
 const short = (v, n = 2000) => (v === undefined || v === null ? null : String(typeof v === 'object' ? JSON.stringify(v) : v).slice(0, n));

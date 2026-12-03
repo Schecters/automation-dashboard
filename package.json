@@ -6,7 +6,7 @@
   "main": "launcher-main.cjs",
   "scripts": {
     "dev": "vite",
-    "dev:chroma": "concurrently -k -n mock,api,web -c gray,red,cyan \"node tools/chroma-mock/mock-station.mjs --port 8446 --key dev-chroma-key --server https://localhost:5173 --station 1 --scanners 2\" \"node tools/chroma-mock/dev-api.mjs --port 5016 --key dev-chroma-key\" \"vite --mode chroma\"",
+    "dev:chroma": "concurrently -k -n mock,thm,api,web -c gray,yellow,red,cyan \"node tools/chroma-mock/mock-station.mjs --port 8446 --key dev-chroma-key --server https://localhost:5173 --station 1 --scanners 2\" \"node tools/chroma-mock/mock-thermistor.mjs --port 8447 --key dev-chroma-key --server https://localhost:5173 --station 2 --line LINE-A\" \"node tools/chroma-mock/dev-api.mjs --port 5016 --key dev-chroma-key\" \"vite --mode chroma\"",
     "build": "vite build",
     "lint": "eslint .",
     "preview": "vite preview",

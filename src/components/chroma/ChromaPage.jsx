@@ -6,20 +6,32 @@ import ChromaSteps from "./ChromaSteps";
 import ChromaTest from "./ChromaTest";
 import ChromaPlcOee from "./ChromaPlcOee";
 import ChromaHistory from "./ChromaHistory";
+import ThermistorPanel from "./ThermistorPanel";
 
 // ==========================================
-// 🔌 หน้า /chroma — Chroma Tester (admin, me)
+// 🔌 หน้า /chroma — Test Config: คอมเทส Chroma 19036 + Thermistor (admin, me)
 //  สั่งเครื่อง Chroma 19036 ผ่านคอมเทสหน้าเครื่อง (C# Station App) — ทุกคำสั่งผ่าน service chroma (5006)
 //  ข้อมูลสด: เรียก /watch ทุก 30 วิ → server ส่ง socket "chroma_event" { stationId, type, data } มาที่ห้องของผู้ใช้
-//  เปิดได้ 2 ทาง: หน้าเต็ม https://<server>:5173/chroma หรือแท็บ "Chroma Tester" ใน Home (embedded = ไม่มี header ของตัวเอง)
+//  เปิดได้ 2 ทาง: หน้าเต็ม https://<server>:5173/chroma หรือแท็บ "Test Config" ใน Home (embedded = ไม่มี header ของตัวเอง)
 // ==========================================
 const ROLES = ["admin", "me"];
-const TABS = [
-  ["steps", "Steps & IWT"],
-  ["test", "ทดสอบ"],
-  ["plc", "PLC & OEE"],
-  ["history", "ประวัติ / สรุป"],
-];
+// แท็บตามชนิดคอมเทส
+const TABS = {
+  chroma: [
+    ["steps", "Steps & IWT"],
+    ["test", "ทดสอบ"],
+    ["plc", "PLC & OEE"],
+    ["history", "ประวัติ / สรุป"],
+  ],
+  thermistor: [
+    ["thermistor", "สถานะ & ตั้งค่า"],
+    ["history", "ประวัติ / สรุป"],
+  ],
+};
+const KIND_LABEL = { chroma: "Chroma 19036", thermistor: "Thermistor" };
+const KIND_BADGE = { chroma: "bg-violet-500/15 text-violet-500", thermistor: "bg-orange-500/15 text-orange-500" };
+const DEFAULT_PORT = { chroma: 8443, thermistor: 8444 };
+const kindOf = (s) => (s?.kind === "thermistor" ? "thermistor" : "chroma");
 
 function Modal({ title, children, onClose, dark, danger }) {
   return (
@@ -62,6 +74,10 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
   const [serverCert, setServerCert] = useState(null);
   const [q, setQ] = useState(""); // ค้นหาเครื่อง (ชื่อ / IP / Line) // { sha256, validTo } ของหน้าเว็บ — คอมเทส pin ค่านี้
   const selRef = useRef(selId);
+  const stationsRef = useRef([]);
+  useEffect(() => {
+    stationsRef.current = stations;
+  }, [stations]);
 
   // เปลี่ยนเครื่อง → ล้างข้อมูลของเครื่องเดิม
   const selectStation = (id) => {
@@ -213,7 +229,7 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key === "Escape" && !dialog) sendStop();
+      if (e.key === "Escape" && !dialog && kindOf(stationsRef.current.find((x) => x.id === selRef.current)) === "chroma") sendStop();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -238,8 +254,8 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
         });
         toast(`บันทึก ${r.station.name} แล้ว`);
       } else {
-        const r = await chromaApi("/stations", { method: "POST", body: { name: form.name, line: form.line, location: form.location, probeId: form.probe?.probeId } });
-        setKeyShow({ apiKey: r.apiKey, stationId: r.stationId, name: r.station.name });
+        const r = await chromaApi("/stations", { method: "POST", body: { kind: form.kind || "chroma", name: form.name, line: form.line, location: form.location, probeId: form.probe?.probeId } });
+        setKeyShow({ apiKey: r.apiKey, stationId: r.stationId, name: r.station.name, kind: form.kind || "chroma" });
         selectStation(r.stationId);
       }
       setForm(null);
@@ -278,7 +294,7 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
   const needle = q.trim().toLowerCase();
   const groups = Object.entries(
     stations
-      .filter((s) => !needle || [s.name, s.ip, s.line, s.location].some((v) => String(v || "").toLowerCase().includes(needle)))
+      .filter((s) => !needle || [s.name, s.ip, s.line, s.location, KIND_LABEL[kindOf(s)]].some((v) => String(v || "").toLowerCase().includes(needle)))
       .reduce((acc, s) => ((acc[s.line || "ไม่ระบุ Line"] ||= []).push(s), acc), {})
   ).sort(([a], [b]) => (a === "ไม่ระบุ Line") - (b === "ไม่ระบุ Line") || a.localeCompare(b, "th", { numeric: true }));
 
@@ -286,7 +302,7 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
     return (
       <div className={`min-h-screen flex items-center justify-center p-6 ${isDarkMode ? "bg-[#0F172A] text-slate-100" : "bg-gray-50 text-gray-800"}`}>
         <div className={`rounded-2xl border p-6 max-w-md text-center ${u.card}`}>
-          <h1 className="text-xl font-bold mb-2">Chroma Tester</h1>
+          <h1 className="text-xl font-bold mb-2">Test Config</h1>
           <p className="text-sm text-gray-400 mb-4">{loggedIn ? "หน้านี้สำหรับ ADMIN และ ME เท่านั้น" : "กรุณาเข้าสู่ระบบ Automation Dashboard ก่อน"}</p>
           <button className={u.primary} onClick={() => navigate(loggedIn ? "/home" : "/")}>{loggedIn ? "กลับหน้าหลัก" : "เข้าสู่ระบบ"}</button>
         </div>
@@ -295,21 +311,24 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
   }
 
   const sel = stations.find((s) => s.id === selId) || null;
-  const running = status?.state && status.state !== "Idle";
+  const selKind = kindOf(sel);
+  const tabs = TABS[selKind];
+  const curTab = tabs.some(([k]) => k === tab) ? tab : tabs[0][0];
+  const running = selKind === "chroma" && status?.state && status.state !== "Idle";
 
   return (
     <div className={embedded ? (isDarkMode ? "text-slate-100" : "text-gray-800") : `min-h-screen ${isDarkMode ? "bg-[#0F172A] text-slate-100" : "bg-gray-50 text-gray-800"}`}>
       {embedded ? (
         <div className="flex flex-wrap items-center gap-3 mb-2">
-          <h2 className="text-2xl font-bold">Chroma Tester</h2>
-          <span className="text-xs text-gray-400">Chroma 19036 ผ่านคอมเทสหน้าเครื่อง</span>
+          <h2 className="text-2xl font-bold">Test Config</h2>
+          <span className="text-xs text-gray-400">ตั้งค่า / ดูสถานะ / ผลเทส ของคอมเทสหน้าเครื่อง (Chroma 19036 · Thermistor)</span>
           <a className={`${u.btn} ml-auto`} href="/chroma" target="_blank" rel="noreferrer">เปิดเต็มจอ ↗</a>
         </div>
       ) : (
         <header className={`sticky top-0 z-40 border-b px-4 py-3 flex flex-wrap items-center gap-3 ${isDarkMode ? "bg-[#0F172A]/95 border-slate-800" : "bg-white/95 border-gray-200"}`}>
           <button className={u.btn} onClick={() => navigate("/home")}>← Dashboard</button>
-          <h1 className="text-xl font-bold">Chroma Tester</h1>
-          <span className="text-xs text-gray-400">Chroma 19036 ผ่านคอมเทสหน้าเครื่อง</span>
+          <h1 className="text-xl font-bold">Test Config</h1>
+          <span className="text-xs text-gray-400">ตั้งค่า / ดูสถานะ / ผลเทส ของคอมเทสหน้าเครื่อง (Chroma 19036 · Thermistor)</span>
           <button className={`${u.btn} ml-auto`} onClick={() => setIsDarkMode?.(!isDarkMode)}>{isDarkMode ? "☀️" : "🌙"}</button>
         </header>
       )}
@@ -318,7 +337,7 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
         <aside className={`rounded-2xl border p-3 h-fit ${u.card}`}>
           <div className="flex items-center justify-between mb-2">
             <div className="text-sm font-bold">เครื่อง (คอมเทส)</div>
-            <button className={`${u.btn} !py-1 !text-xs`} onClick={() => setForm({ name: "", ip: "", port: 8443, line: "", location: "" })}>+ เพิ่ม</button>
+            <button className={`${u.btn} !py-1 !text-xs`} onClick={() => setForm({ kind: "chroma", name: "", ip: "", port: DEFAULT_PORT.chroma, line: "", location: "" })}>+ เพิ่ม</button>
           </div>
           {stations.length === 0 && <div className="text-xs text-gray-400">ยังไม่มีเครื่อง — กด + เพิ่ม</div>}
           {stations.length > 0 && (
@@ -348,6 +367,7 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
                       <div className="flex items-center gap-2">
                         <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${s.online ? "bg-emerald-500" : "bg-rose-500"}`} />
                         <span className="font-bold text-sm truncate">{s.name}</span>
+                        <span className={`ml-auto shrink-0 px-1.5 rounded text-[10px] font-bold ${KIND_BADGE[kindOf(s)]}`}>{kindOf(s) === "thermistor" ? "THM" : "CHROMA"}</span>
                       </div>
                       <div className="text-[11px] text-gray-400 font-mono">{s.ip}:{s.port}</div>
                       <div className="text-[11px] text-gray-400">
@@ -382,6 +402,7 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
                   <div className="mr-auto">
                     <div className="flex items-center gap-2">
                       <h2 className="text-xl font-bold">{sel.name}</h2>
+                      <span className={`px-2 py-0.5 rounded-lg text-xs font-bold ${KIND_BADGE[selKind]}`}>{KIND_LABEL[selKind]}</span>
                       {sel.line && <span className="px-2 py-0.5 rounded-lg text-xs font-bold bg-slate-500/15 text-gray-500">{sel.line}</span>}
                       <span className="text-xs font-mono text-gray-400" title={sel.fromStation ? "IP / ชื่อ / Line ส่งมาจากคอมเทสเอง (เปลี่ยน IP แล้วตามเอง)" : ""}>
                         {sel.ip}:{sel.port}{sel.fromStation ? " · จากคอมเทส" : ""}
@@ -395,15 +416,19 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
                       <div className="text-sm text-rose-500 mt-1">{statusErr}</div>
                     ) : status ? (
                       <div className="text-xs text-gray-400 mt-1 flex flex-wrap gap-x-3">
-                        {["chroma", "plc", "server"].map((k) => (
+                        {(selKind === "thermistor" ? [["plc", "PLC"], ["keyence", "Keyence"], ["dmm", "DMM"], ["server", "Server"]] : [["chroma", "Chroma"], ["plc", "PLC"], ["server", "Server"]]).map(([k, l]) => (
                           <span key={k}>
-                            <span className={status.connected?.[k] ? "text-emerald-500" : "text-rose-500"}>●</span> {k === "chroma" ? "Chroma" : k === "plc" ? "PLC" : "Server"}
+                            <span className={status.connected?.[k] ? "text-emerald-500" : "text-rose-500"}>●</span> {l}
                           </span>
                         ))}
                         {firmwareOf(status.idn) && <span>FW {firmwareOf(status.idn)}</span>}
                         {status.memory && <span>memory #{status.memory.no} {status.memory.name} ({status.memory.steps} step)</span>}
                         {status.outboxPending > 0 && <span className="text-amber-500">log ค้างส่ง {status.outboxPending}</span>}
-                        <span className={streamOk ? "text-emerald-500" : "text-amber-500"}>{streamOk ? "ข้อมูลสด ✓" : "ข้อมูลสดยังไม่ต่อ"}</span>
+                        {selKind === "chroma" ? (
+                          <span className={streamOk ? "text-emerald-500" : "text-amber-500"}>{streamOk ? "ข้อมูลสด ✓" : "ข้อมูลสดยังไม่ต่อ"}</span>
+                        ) : (
+                          <span>อ่านสถานะทุก 15 วินาที</span>
+                        )}
                       </div>
                     ) : (
                       <div className="text-xs text-gray-400 mt-1">กำลังอ่านสถานะ...</div>
@@ -423,27 +448,28 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
                   </div>
                 </div>
                 <div className="flex gap-1 mt-3">
-                  {TABS.map(([k, l]) => (
+                  {tabs.map(([k, l]) => (
                     <button key={k} onClick={() => setTab(k)}
-                      className={`px-4 py-2 rounded-xl text-sm font-bold ${tab === k ? "bg-blue-600 text-white" : isDarkMode ? "text-slate-400 hover:bg-slate-700/40" : "text-gray-500 hover:bg-gray-100"}`}>
+                      className={`px-4 py-2 rounded-xl text-sm font-bold ${curTab === k ? "bg-blue-600 text-white" : isDarkMode ? "text-slate-400 hover:bg-slate-700/40" : "text-gray-500 hover:bg-gray-100"}`}>
                       {l}
                     </button>
                   ))}
                 </div>
               </section>
 
-              {tab === "steps" && <ChromaSteps key={sel.id} stationId={sel.id} status={status} isDarkMode={isDarkMode} ask={ask} hvConfirm={hvConfirm} toast={toast} />}
-              {tab === "test" && (
+              {curTab === "thermistor" && <ThermistorPanel key={sel.id} stationId={sel.id} status={status} isDarkMode={isDarkMode} ask={ask} toast={toast} onSaved={loadStatus} />}
+              {curTab === "steps" && <ChromaSteps key={sel.id} stationId={sel.id} status={status} isDarkMode={isDarkMode} ask={ask} hvConfirm={hvConfirm} toast={toast} />}
+              {curTab === "test" && (
                 <ChromaTest stationId={sel.id} status={status} live={live} lastRun={lastRun} isDarkMode={isDarkMode} ask={ask} hvConfirm={hvConfirm} onStop={sendStop} toast={toast} />
               )}
-              {tab === "plc" && <ChromaPlcOee key={sel.id} stationId={sel.id} status={status} isDarkMode={isDarkMode} ask={ask} toast={toast} />}
-              {tab === "history" && <ChromaHistory key={sel.id} stationId={sel.id} stations={stations} isDarkMode={isDarkMode} refreshKey={historyKey} toast={toast} />}
+              {curTab === "plc" && <ChromaPlcOee key={sel.id} stationId={sel.id} status={status} isDarkMode={isDarkMode} ask={ask} toast={toast} />}
+              {curTab === "history" && <ChromaHistory key={sel.id} stationId={sel.id} stations={stations} isDarkMode={isDarkMode} refreshKey={historyKey} toast={toast} />}
             </>
           )}
         </main>
       </div>
 
-      {sel && (
+      {sel && selKind === "chroma" && (
         <button
           onClick={sendStop}
           title="หยุดเทสทันที (ปุ่ม Esc)"
@@ -475,6 +501,21 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
             {form.fromStation && (
               <div className="col-span-2 text-xs rounded-lg px-3 py-2 bg-blue-500/10 text-blue-600">
                 ชื่อ / Line / IP กำหนดที่คอมเทส (ตั้งค่า → ทั่วไป) แล้วส่งมาเอง — IP เปลี่ยน (DHCP) server ตามให้อัตโนมัติ ไม่ต้องแก้ที่นี่
+              </div>
+            )}
+            {!form.id && (
+              <div className="col-span-2">
+                <div className={u.lbl}>ชนิดคอมเทส</div>
+                <div className="flex gap-2">
+                  {Object.entries(KIND_LABEL).map(([k, l]) => (
+                    <button key={k} type="button"
+                      className={`flex-1 rounded-xl border-2 px-3 py-2 text-sm font-bold ${(form.kind || "chroma") === k ? "border-blue-600 bg-blue-600/10" : isDarkMode ? "border-slate-700" : "border-gray-200"}`}
+                      onClick={() => setForm({ ...form, kind: k, port: DEFAULT_PORT[k], probe: null })}>
+                      {l}
+                      <div className="text-[11px] font-normal text-gray-400">{k === "thermistor" ? "Themister_Real · port 8444" : "Chroma Station · port 8443"}</div>
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
             <div className="col-span-2"><div className={u.lbl}>ชื่อเครื่อง</div><input className={`${u.input} w-full disabled:opacity-60 disabled:cursor-not-allowed`} value={form.name} disabled={form.fromStation} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
@@ -509,7 +550,7 @@ export default function ChromaPage({ isDarkMode, setIsDarkMode, embedded = false
           <div className={`rounded-xl p-3 font-mono text-sm break-all space-y-1 ${u.soft}`}>
             <div className="text-base">Station ID = <b className="text-2xl">{keyShow.stationId}</b></div>
             <div className="font-sans text-xs text-amber-600">
-              ช่อง Station ID ที่คอมเทส (F2 → แท็บ ทั่วไป) ต้องใส่ <b>ตัวเลข {keyShow.stationId}</b> — ไม่ใช่ชื่อเครื่อง (ใส่ชื่อ = ส่งข้อมูลไม่ได้)
+              ช่อง Station ID ที่คอมเทส ({keyShow.kind === "thermistor" ? "Themister_Real → Setting → Dashboard" : "F2 → แท็บ ทั่วไป"}) ต้องใส่ <b>ตัวเลข {keyShow.stationId}</b> — ไม่ใช่ชื่อเครื่อง (ใส่ชื่อ = ส่งข้อมูลไม่ได้)
             </div>
             <div>API key: <b>{keyShow.apiKey}</b></div>
             <div>Server URL: <b>{window.location.origin}</b></div>

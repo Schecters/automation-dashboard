@@ -92,7 +92,7 @@ git push
 | `dashboard/` | OverallContent (ภาพรวม ดึงหลายเรื่อง), ApiDocContent (คู่มือ API) | หลายไฟล์ |
 | `defects/` | DefectCodeContent (อาการงานเสีย), DefectHistoryContent (ประวัติงานเสีย) | `defects.js` |
 | `common/` | NotificationBell, DarkModeToggle | `notifications.js` |
-| `chroma/` | ChromaPage (แท็บ "Chroma Tester" ใน Home + หน้าเต็ม `/chroma`), ChromaSteps, ChromaTest, ChromaPlcOee, ChromaHistory, WaveChart | `chroma.js` + `lib/chromaStation.js` |
+| `chroma/` | ChromaPage (แท็บ "Test Config" ใน Home + หน้าเต็ม `/chroma`), ChromaSteps, ChromaTest, ChromaPlcOee, ChromaHistory, WaveChart, ThermistorPanel | `chroma.js` + `lib/chromaStation.js`, `lib/chromaProxyRules.js` |
 
 หน้าหลัก (`src/pages/Home.jsx`) เป็นตัวโหลดหน้าเหล่านี้ / `src/pages/Login.jsx` ใช้ `auth.js`
 
@@ -181,7 +181,8 @@ git push
     ทุก station ส่ง WO เดียวกัน — server เช็คว่า WO อยู่ใน Line ของ station นั้น (station ต่าง Line กัน = ส่งไม่ผ่าน)
     + Progress bar Output / Target จาก WMS (`GET /api/mes/wo-progress?mo=` โหลดใหม่ทุก 30 วินาที, ต้องตั้ง `WMS_API_USER` / `WMS_API_PASSWORD`)
   - ตาราง `automation_lines.mes_*` ที่เคยสร้างไว้รุ่นก่อน เลิกใช้แล้ว (ลบได้)
-- **Chroma Tester** — แท็บ `chroma_tester` ใน Home (หมวด Engineering Tasks) + หน้าเต็ม `https://10.204.206.1:5173/chroma` (`ChromaPage embedded`)
+- **Test Config** (เดิมชื่อ Chroma Tester) — แท็บ `chroma_tester` ใน Home (หมวด Engineering Tasks) + หน้าเต็ม `https://10.204.206.1:5173/chroma` (`ChromaPage embedded`)
+  คอมเทส 2 ชนิด (`chroma_stations.kind`): **chroma** (Chroma 19036 Station, port 8443) และ **thermistor** (Themister_Real `D:\Themister_Test\Themister_Real`, port 8444)
   **เห็น / แก้ได้เฉพาะ admin, me** — role อื่นห้ามเห็น (tab roles + API `requireRoles('admin','me')` ทุก endpoint + หน้า /chroma เช็ค role) · ห้ามแก้ roles ของแท็บอื่น
   สั่งเครื่อง Chroma 19036 ผ่าน **คอมเทสหน้าเครื่อง** (C# Station App, HTTPS port 8443 ใน WiFi local) — เบราว์เซอร์ไม่ต่อคอมเทสตรง ผ่าน service chroma (5006) เท่านั้น
   - สัญญา API ทั้งสองฝั่งอยู่ที่ `D:\Chroma DCR\CLAUDE.md` (หัวข้อ "Chroma Station App — สเปก") — แก้ฝั่งใดต้องแก้อีกฝั่งให้ตรง
@@ -203,6 +204,11 @@ git push
     + ต่อ SSE ใหม่ไป IP ใหม่ (`routes/chroma.js` heartbeat) — ปลอดภัยเพราะต้องมี API key และ request ไปคอมเทสยัง pin cert เดิม
     ลงทะเบียนครั้งแรกยังกรอก IP เอง · หน้าเว็บ: ชื่อ / Line อ่านอย่างเดียวเมื่อคอมเทสส่งมาแล้ว (`fromStation`), รายการเครื่องจัดกลุ่มตาม Line + ค้นหา
     heartbeat ค่าเริ่ม **ทุก 5 นาที** (ตั้งที่คอมเทส 1-30 นาที, สุ่ม ±20%) + ส่งทันทีตอนเปิดโปรแกรม / IP เปลี่ยน / บันทึกค่าตั้ง · online = เงียบไม่เกิน 2.5 รอบ
+  - **Thermistor** (`kind = 'thermistor'`, หน้า `ThermistorPanel.jsx`): proxy ได้แค่ `GET /status`, `GET|PUT /config` (`THERMISTOR_RULES` ใน `chromaProxyRules.js`) · ไม่มี SSE (`/watch` ตอบ polling)
+    สถานะ + ตั้งค่า (PLC / MN1-12 / Keyence / DMM / MES Line-Station-MO / Delay / Manual-Auto / Popup / Step) — MO ของ Line ใหม่ดึงจาก `/api/mes/molist`
+    ผลเทสเข้า `chroma_test_runs` (มี SN) + `chroma_test_steps` · การแก้ค่าจากเว็บ = event `config_change` → `chroma_param_changes` kind `config`
+    สัญญา API ฝั่งโปรแกรม: `D:\Themister_Test\Themister_Real\CLAUDE.md` หัวข้อ Dashboard · mock: `tools/chroma-mock/mock-thermistor.mjs`
+    คอลัมน์ `kind` เพิ่มใน `initDatabase()` (service data) — server ต้อง Restart **data** 1 ครั้ง
   - **ไม่ใช้ SN** (เครื่องนี้ไม่สแกน SN) — หน้าเว็บ / คอมเทสไม่มีช่อง SN แล้ว (คอลัมน์ `sn` ใน DB / API `/start` ยังรับได้ เผื่อใช้ภายหลัง)
   - **certificate ของหน้าเว็บ 5173 ต้องคงที่** เพราะคอมเทส pin SHA-256 ของ server ไว้ (ช่อง "Server cert SHA-256")
     `vite.config.js` ใช้ `HTTPS_KEY_FILE` / `HTTPS_CERT_FILE` (.env) หรือ `<โฟลเดอร์แม่ของโปรเจกต์>\certs\dashboard.key|crt`
@@ -215,9 +221,9 @@ git push
     → เปลี่ยน cert ได้โดยไม่ต้องแก้ที่คอมเทส (ช่อง SHA-256 ที่คอมเทสเว้นว่างได้)
     สร้างใหม่ / เปลี่ยน cert = คอมเทสดึงค่าใหม่เอง (ภายใน ~1 นาที) + เบราว์เซอร์ทุกเครื่องเตือน cert ใหม่ 1 ครั้ง · ไฟล์ `.key` ห้ามขึ้น GitHub
   - **แก้หน้าเว็บ Chroma ไม่ต้อง login / ไม่ใช้ DB** (เครื่อง dev): `npm run dev:chroma` → `https://localhost:5173/chroma`
-    = mock-station (8446) + `tools/chroma-mock/dev-api.mjs` (5016, แทน service chroma, เก็บข้อมูลในหน่วยความจำ) + `vite --mode chroma`
+    = mock-station (8446) + mock-thermistor (8447) + `tools/chroma-mock/dev-api.mjs` (5016, แทน service chroma, เครื่อง id 1 Chroma / id 2 Thermistor, เก็บข้อมูลในหน่วยความจำ) + `vite --mode chroma`
     หน้า ChromaPage ข้ามเช็ค login เฉพาะ `import.meta.env.DEV && MODE === "chroma"` (vite build ไม่มี) · dev-api เลียนแบบ `routes/chroma.js` — แก้รูปแบบข้อมูลฝั่งนั้นต้องแก้ dev-api ด้วย
-    ต่อคอมเทสตัวจริงแทน mock: `node tools/chroma-mock/dev-api.mjs --station-url https://127.0.0.1:8443 --key <API key>`
+    ต่อคอมเทสตัวจริงแทน mock: `node tools/chroma-mock/dev-api.mjs --station-url https://127.0.0.1:8443 --thermistor-url https://127.0.0.1:8444 --key <API key>`
     path ที่ proxy ได้ (ทั้ง service จริงและ dev-api) อยู่ที่ `src/api/lib/chromaProxyRules.js` ที่เดียว
   - หน้า Steps: แทรก step ระหว่าง step / ต่อท้าย (`POST /steps { mode, at }`), เปลี่ยนโหมดการเทส (`PUT /steps/:n/mode`),
     เลือก channel เป็นวงกลม Internal 1-10 / Scanner 1-2 1-16 ดับเบิลคลิก = HIGH / LOW / NONE (`ChannelPicker.jsx`, แปลงค่า `channels.js`),

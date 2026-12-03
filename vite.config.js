@@ -90,7 +90,10 @@ export default defineConfig(({ mode }) => ({
     hmr: {
       protocol: 'wss',
     },
-    proxy: mode === 'chroma' ? { ...apiProxy, ...chromaDevProxy } : apiProxy,
+    // molist ต้องมาก่อน /api/mes (proxy จับตามลำดับ key) — หน้า Thermistor ดึง MO ของ Line จาก dev-api
+    proxy: mode === 'chroma'
+      ? { '^/api/mes/molist(?=/|\\?|$)': { target: 'http://127.0.0.1:5016', changeOrigin: true, secure: false }, ...apiProxy, ...chromaDevProxy }
+      : apiProxy,
   },
   // โหมดใช้งานจริง (npm run build แล้ว npm run preview) - URL เดิม https://<ip>:5173
   preview: {
