@@ -8,7 +8,14 @@ import { internalFetch, InternalServiceError } from '../lib/internalKey.js';
 import { appendRouteLog, appendLoginLog, readRouteLogs, readShiftSummary, readOutputSummary, OUTPUT_MAX_DAYS } from '../lib/mesLog.js';
 import { findOperatorExams, checkOperatorQualification } from '../lib/operatorExams.js';
 import { getWorkOrderProgress, WmsError } from '../lib/wmsClient.js';
-import { authenticateToken, authenticateMesOperator, MES_OPERATOR_KIND } from '../middleware/auth.js';
+import { authenticateToken, authenticateMesOperator, requireRoles, MES_OPERATOR_KIND } from '../middleware/auth.js';
+import {
+  isDeviceId, reportTerminal, touchTerminal, getTerminal, listTerminals, setTerminalConfig, deleteTerminal, publicEntry,
+  TerminalConflictError, REPORT_EVERY_SEC, ONLINE_MS,
+} from '../lib/mesTerminals.js';
+import {
+  pendingFor, listAnnouncements, createAnnouncement, ackAnnouncement, cancelAnnouncement, matches, MAX_TEXT,
+} from '../lib/mesAnnouncements.js';
 
 const router = express.Router();
 
@@ -462,6 +469,179 @@ router.get('/api/mes/shift-summary', authenticateMesOrStaff, async (req, res) =>
   } catch (err) {
     console.error('Read MES Shift Summary Error:', err);
     res.status(500).json({ success: false, message: 'อ่านยอดกะนี้ไม่สำเร็จ' });
+  }
+});
+
+// ------------------------------------------
+// 🖥️ เครื่อง /MES ทุกเครื่อง — ดู / แก้ค่าตั้งจากหน้า Home (แท็บ MES Terminals) — เก็บเป็นไฟล์ (lib/mesTerminals.js)
+//  เครื่องรายงานค่าตั้ง + สถานะทุก 60 วิ (report) / หน้า Home แก้ → socket "mes_terminal_config" ไปห้อง mesterm:<deviceId>
+//  → เครื่องดึงค่าใหม่ (pending) แล้วใช้ทันที (station ที่ค่าเปลี่ยน = Unlock ให้ operator Lock ใหม่)
+// ------------------------------------------
+const TERMINAL_ROLES = ['admin', 'me'];
+const terminalRoom = (deviceId) => `mesterm:${deviceId}`;
+const notifyTerminalsChanged = (deviceId) => io.emit('mes_terminals_changed', { deviceId });
+
+router.post('/api/mes/terminals/report', authenticateMesOrStaff, async (req, res) => {
+  const { deviceId, baseRev, config, status } = req.body || {};
+  if (!isDeviceId(deviceId)) return res.status(400).json({ success: false, message: 'deviceId ไม่ถูกต้อง' });
+  const who = req.mesOperator
+    ? { employee_id: req.mesOperator.employee_id, name: req.mesOperator.name || '' }
+    : { employee_id: req.user.employee_id, name: req.user.name || '' };
+  try {
+    const { reply, changed } = await reportTerminal({
+      deviceId, baseRev, config, status,
+      ip: getClientIp(req), userAgent: req.headers['user-agent'], who,
+    });
+    if (changed) notifyTerminalsChanged(deviceId);
+    const announcements = await pendingFor(deviceId, (await getTerminal(deviceId))?.config);
+    res.json({ success: true, data: { ...reply, announcements, reportEverySec: REPORT_EVERY_SEC } });
+  } catch (err) {
+    console.error('MES Terminal Report Error:', err);
+    res.status(500).json({ success: false, message: 'บันทึกสถานะเครื่องไม่สำเร็จ' });
+  }
+});
+
+// ไม่ต้อง login (หน้า login ของ /MES ก็ต้องได้ค่าใหม่ — เกณฑ์ความสามารถใช้ตอน login) ตอบค่าตั้งเฉพาะเมื่อ server ใหม่กว่า rev ที่เครื่องมี
+router.get('/api/mes/terminals/pending', async (req, res) => {
+  const deviceId = String(req.query.device || '');
+  if (!isDeviceId(deviceId)) return res.status(400).json({ success: false, message: 'deviceId ไม่ถูกต้อง' });
+  const rev = Math.max(0, Math.floor(Number(req.query.rev) || 0));
+  try {
+    const { entry: e, changed } = req.query.touch === '1'
+      ? await touchTerminal({ deviceId, ip: getClientIp(req) })
+      : { entry: await getTerminal(deviceId), changed: false };
+    if (changed) notifyTerminalsChanged(deviceId);
+    // เครื่องที่ server ยังไม่รู้จัก (ยังไม่เคย login) ได้เฉพาะประกาศถึง "ทุกเครื่อง"
+    const announcements = await pendingFor(deviceId, e?.config);
+    if (!e?.config || (e.rev || 0) <= rev) return res.json({ success: true, data: { rev: e?.rev || 0, announcements } });
+    res.json({ success: true, data: { rev: e.rev, config: e.config, updatedBy: e.updatedBy || null, announcements } });
+  } catch (err) {
+    console.error('MES Terminal Pending Error:', err);
+    res.status(500).json({ success: false, message: 'อ่านค่าตั้งไม่สำเร็จ' });
+  }
+});
+
+router.get('/api/mes/terminals', authenticateToken, requireRoles(...TERMINAL_ROLES), async (req, res) => {
+  try {
+    res.json({ success: true, data: await listTerminals(), onlineMs: ONLINE_MS });
+  } catch (err) {
+    console.error('MES Terminal List Error:', err);
+    res.status(500).json({ success: false, message: 'อ่านรายการเครื่องไม่สำเร็จ' });
+  }
+});
+
+router.put('/api/mes/terminals/:deviceId/config', authenticateToken, requireRoles(...TERMINAL_ROLES), async (req, res) => {
+  const { deviceId } = req.params;
+  if (!isDeviceId(deviceId)) return res.status(400).json({ success: false, message: 'deviceId ไม่ถูกต้อง' });
+  const { baseRev, config } = req.body || {};
+  if (!config || typeof config !== 'object') return res.status(400).json({ success: false, message: 'ไม่มีค่าตั้ง' });
+  try {
+    const e = await setTerminalConfig({
+      deviceId, baseRev, config,
+      who: { employee_id: req.user.employee_id, name: req.user.name || '' },
+    });
+    if (!e) return res.status(404).json({ success: false, message: 'ไม่พบเครื่องนี้' });
+    io.to(terminalRoom(deviceId)).emit('mes_terminal_config', { rev: e.rev });
+    notifyTerminalsChanged(deviceId);
+    console.log(`🖥️ แก้ค่าเครื่อง MES ${e.config.terminal || deviceId} (rev ${e.rev}) โดย ${req.user.employee_id}`);
+    res.json({ success: true, data: publicEntry(e) });
+  } catch (err) {
+    if (err instanceof TerminalConflictError) return res.status(409).json({ success: false, message: err.message });
+    console.error('MES Terminal Config Error:', err);
+    res.status(500).json({ success: false, message: 'บันทึกค่าตั้งไม่สำเร็จ' });
+  }
+});
+
+router.delete('/api/mes/terminals/:deviceId', authenticateToken, requireRoles(...TERMINAL_ROLES), async (req, res) => {
+  const { deviceId } = req.params;
+  if (!isDeviceId(deviceId)) return res.status(400).json({ success: false, message: 'deviceId ไม่ถูกต้อง' });
+  try {
+    const e = await getTerminal(deviceId);
+    if (!e) return res.status(404).json({ success: false, message: 'ไม่พบเครื่องนี้' });
+    if (publicEntry(e).online) return res.status(409).json({ success: false, message: 'เครื่องนี้ยังออนไลน์อยู่ — ลบได้เฉพาะเครื่องที่ออฟไลน์' });
+    await deleteTerminal(deviceId);
+    notifyTerminalsChanged(deviceId);
+    res.json({ success: true });
+  } catch (err) {
+    console.error('MES Terminal Delete Error:', err);
+    res.status(500).json({ success: false, message: 'ลบเครื่องไม่สำเร็จ' });
+  }
+});
+
+// ------------------------------------------
+// 📢 ประกาศไปหน้า /MES (lib/mesAnnouncements.js) — หน้า Home ส่ง → socket "mes_announcement" ไปเครื่องที่ตรงเป้าหมาย
+//  → เครื่องดึงรายการประกาศผ่าน report / pending แล้วแสดง popup จนกว่าจะกด "รับทราบ"
+// ------------------------------------------
+const MAX_ANNOUNCE_HOURS = 72;
+
+// แจ้งเครื่องที่รู้จักและตรงเป้าหมาย (เครื่องที่ยังไม่รู้จัก ได้ตอนรายงานรอบถัดไป)
+const pushAnnouncement = async (a) => {
+  for (const t of await listTerminals()) {
+    if (matches(a, t.deviceId, t.config)) io.to(terminalRoom(t.deviceId)).emit('mes_announcement', { id: a.id });
+  }
+  io.emit('mes_terminals_changed', { announcement: a.id });
+};
+
+router.get('/api/mes/announcements', authenticateToken, requireRoles(...TERMINAL_ROLES), async (req, res) => {
+  try {
+    res.json({ success: true, data: await listAnnouncements() });
+  } catch (err) {
+    console.error('MES Announcement List Error:', err);
+    res.status(500).json({ success: false, message: 'อ่านประกาศไม่สำเร็จ' });
+  }
+});
+
+router.post('/api/mes/announcements', authenticateToken, requireRoles(...TERMINAL_ROLES), async (req, res) => {
+  const b = req.body || {};
+  const msg = String(b.text ?? '').trim().slice(0, MAX_TEXT);
+  if (!msg) return res.status(400).json({ success: false, message: 'กรุณาพิมพ์ข้อความประกาศ' });
+  const hours = Math.min(MAX_ANNOUNCE_HOURS, Math.max(0.25, Number(b.hours) || 12));
+  const type = ['all', 'line', 'devices'].includes(b.target?.type) ? b.target.type : 'all';
+  const strList = (v, max) => (Array.isArray(v) ? v : []).map((x) => String(x ?? '').trim().slice(0, max)).filter(Boolean).slice(0, 200);
+  const target = { type };
+  if (type === 'line') target.lines = strList(b.target.lines, 100);
+  if (type === 'devices') target.devices = strList(b.target.devices, 64).filter(isDeviceId);
+  if (type !== 'all' && !(target.lines || target.devices).length) {
+    return res.status(400).json({ success: false, message: type === 'line' ? 'เลือก Line อย่างน้อย 1 Line' : 'เลือกเครื่องอย่างน้อย 1 เครื่อง' });
+  }
+  try {
+    const a = await createAnnouncement({
+      text: msg, level: b.level, reload: b.reload, durationSec: b.durationSec, target, hours,
+      by: { employee_id: req.user.employee_id, name: req.user.name || '' },
+    });
+    await pushAnnouncement(a);
+    console.log(`📢 ประกาศ MES (${type}) โดย ${req.user.employee_id}: ${msg.slice(0, 80)}`);
+    res.json({ success: true, data: a });
+  } catch (err) {
+    console.error('MES Announcement Create Error:', err);
+    res.status(500).json({ success: false, message: 'ส่งประกาศไม่สำเร็จ' });
+  }
+});
+
+router.post('/api/mes/announcements/:id/cancel', authenticateToken, requireRoles(...TERMINAL_ROLES), async (req, res) => {
+  try {
+    const a = await cancelAnnouncement(String(req.params.id), { employee_id: req.user.employee_id, name: req.user.name || '' });
+    if (!a) return res.status(404).json({ success: false, message: 'ไม่พบประกาศนี้' });
+    await pushAnnouncement(a); // เครื่องดึงรายการใหม่ → popup ที่ยังเปิดอยู่ปิดเอง
+    res.json({ success: true, data: a });
+  } catch (err) {
+    console.error('MES Announcement Cancel Error:', err);
+    res.status(500).json({ success: false, message: 'ยกเลิกประกาศไม่สำเร็จ' });
+  }
+});
+
+// เครื่องกด "รับทราบ" (ไม่ต้อง login — หน้า login ก็แสดงประกาศ)
+router.post('/api/mes/announcements/:id/ack', async (req, res) => {
+  const deviceId = String(req.body?.deviceId || '');
+  if (!isDeviceId(deviceId)) return res.status(400).json({ success: false, message: 'deviceId ไม่ถูกต้อง' });
+  try {
+    const ok = await ackAnnouncement(String(req.params.id), deviceId, req.body?.auto === true);
+    if (!ok) return res.status(404).json({ success: false, message: 'ไม่พบประกาศนี้' });
+    io.emit('mes_terminals_changed', { announcement: req.params.id });
+    res.json({ success: true });
+  } catch (err) {
+    console.error('MES Announcement Ack Error:', err);
+    res.status(500).json({ success: false, message: 'บันทึกไม่สำเร็จ' });
   }
 });
 

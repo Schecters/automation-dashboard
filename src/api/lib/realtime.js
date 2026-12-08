@@ -11,7 +11,7 @@ import { serviceUrl } from './serviceMap.js';
 //  - socket.io จริงอยู่ที่ service "realtime" ตัวเดียว (หรือ server.js โหมดรวม) — เรียก initRealtime()
 //  - service อื่นใช้ `io` ตัวเดียวกันนี้ได้เหมือนเดิม: io.emit(...) / io.to(room).emit(...)
 //    แต่จะส่งเป็น HTTP ไปให้ service realtime กระจายต่อ (ไม่รอผล — realtime ดับ API อื่นยังทำงานได้)
-//  - ห้องที่ใช้: user:<employee_id>, device:<deviceId>
+//  - ห้องที่ใช้: user:<employee_id>, device:<deviceId>, mesterm:<deviceId> (หน้า /MES — emit "mes:terminal" เพื่อเข้า)
 // ==========================================
 
 let server = null; // socket.io Server (มีเฉพาะใน process ที่เรียก initRealtime)
@@ -202,6 +202,12 @@ export const initRealtime = (httpServer) => {
 
       broadcastOnlineLocal();
     }
+
+    // หน้า /MES (operator ไม่มี token dashboard = guest) ขอรับแจ้ง "ค่าตั้งถูกแก้จากหน้า Home" ของเครื่องตัวเอง
+    // socket ส่งแค่เลข rev — ค่าตั้งจริงเครื่องดึงเองผ่าน /api/mes/terminals/pending
+    socket.on('mes:terminal', () => {
+      if (/^[\w-]{3,64}$/.test(deviceId) && deviceId !== 'dev_guest') socket.join(`mesterm:${deviceId}`);
+    });
 
     socket.on('operator:audit_log', (data, ack) => {
       if (typeof ack === 'function') ack({ success: true });

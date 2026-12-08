@@ -24,6 +24,7 @@ const PmChecklistBuilder = lazy(() => import("../components/pm/PmChecklistBuilde
 const DefectCodeContent = lazy(() => import("../components/defects/DefectCodeContent"));
 const DefectHistoryContent = lazy(() => import("../components/defects/DefectHistoryContent"));
 const MesOutputContent = lazy(() => import("../components/mes/MesOutputContent"));
+const MesTerminalsContent = lazy(() => import("../components/mes/MesTerminalsContent"));
 const ChromaPage = lazy(() => import("../components/chroma/ChromaPage"));
 
 // 🟢 Common
@@ -271,6 +272,18 @@ export default function Home({ isDarkMode, setIsDarkMode }) {
         ),
       },
       {
+        id: "mes_terminals",
+        label: "MES Terminals",
+        category: "Production Control",
+        // เครื่องที่เปิดหน้า /MES: IP / ชื่อ / station ที่ส่ง + แก้ค่าตั้งส่งไปเครื่อง — API ตรวจ admin, me อีกชั้น
+        roles: ["admin", "me"],
+        icon: (
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+          </svg>
+        ),
+      },
+      {
         id: "defect_history",
         label: "Defect History",
         category: "Production Control",
@@ -472,6 +485,8 @@ export default function Home({ isDarkMode, setIsDarkMode }) {
         return <DefectCodeContent isDarkMode={isDarkMode} userRole={userRole} />;
       case "mes_output":
         return <MesOutputContent isDarkMode={isDarkMode} />;
+      case "mes_terminals":
+        return <MesTerminalsContent isDarkMode={isDarkMode} />;
       case "defect_history":
         return <DefectHistoryContent isDarkMode={isDarkMode} />;
       case "excel_search":

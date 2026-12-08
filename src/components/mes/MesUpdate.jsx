@@ -4,6 +4,7 @@ import MesLogin from "../../pages/MesLogin";
 import {
   SERIAL_BAUDS, serialSupported, serialUnsupportedReason, serialPortLabel, pickSerialPort, openSerialScanner, testSerialScanner,
 } from "./serialScanner";
+import { normalizeConfig, normalizeSendOptions, changedStationIds, MAX_DELAY_SEC } from "../../shared/mesTerminalConfig";
 
 // 🏭 MES Update (เปิดที่ https://<server>:5173/MES)
 //  - operator login ด้วยรหัสพนักงาน → เลือก WO ครั้งเดียว (ใช้กับทุก station) → Lock station ที่จะใช้
@@ -27,15 +28,11 @@ const qualKey = (q) => `${q.line}|${q.station}`;
 // การส่งหลาย station ของเครื่องนี้: delay_sec = รอกี่วินาทีก่อนส่ง station ถัดไป,
 // continue_on_error = station ไหนส่งไม่สำเร็จ ก็ส่ง station ถัดไปต่อ
 const MES_SEND_KEY = "mesSendOptions";
-const DEFAULT_SEND_OPTIONS = { delay_sec: 0, continue_on_error: true };
-const MAX_DELAY_SEC = 60;
-const loadSendOptions = (v) => {
-  const delay = Number(v?.delay_sec);
-  return {
-    delay_sec: Number.isFinite(delay) ? Math.min(MAX_DELAY_SEC, Math.max(0, delay)) : DEFAULT_SEND_OPTIONS.delay_sec,
-    continue_on_error: typeof v?.continue_on_error === "boolean" ? v.continue_on_error : DEFAULT_SEND_OPTIONS.continue_on_error,
-  };
-};
+// rev / ค่าตั้งล่าสุดที่ตรงกับ server { rev, json } (หน้า Home แท็บ MES Terminals)
+const MES_SYNC_KEY = "mesConfigSync";
+const TERMINAL_REPORT_MS = 60000;
+const MES_ACKED_KEY = "mesAnnouncementsAcked"; // id ประกาศที่เครื่องนี้กดรับทราบแล้ว
+const loadSendOptions = normalizeSendOptions;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const POLL_INTERVAL_MS = 700;
 const STAFF_ROLES = ["admin", "me"];
@@ -296,6 +293,225 @@ export default function MesUpdate({ isDarkMode = false }) {
       return next;
     });
   }, []);
+
+  // ---------- ซิงก์ค่าตั้งกับ server (หน้า Home แท็บ "MES Terminals" ดู / แก้ได้) ----------
+  //  เครื่องรายงานค่าตั้ง + สถานะ (ค่าเปลี่ยน / ทุก 60 วิ) — server ใหม่กว่า (มีคนแก้จากหน้า Home) = ใช้ค่าของ server
+  //  ยังไม่ login: ถามแค่ "มีค่าใหม่ไหม" (pending) เพราะหน้า login ก็ใช้เกณฑ์ความสามารถของเครื่อง
+  const terminalConfig = useMemo(
+    () => normalizeConfig({ terminal, scanner: modbusCfg, stations, qualStations, sendOptions }),
+    [terminal, modbusCfg, stations, qualStations, sendOptions]
+  );
+  const terminalConfigJson = useMemo(() => JSON.stringify(terminalConfig), [terminalConfig]);
+  const terminalStatus = useMemo(
+    () => ({
+      page: showSettings ? "settings" : mesAuth ? "work" : "login",
+      operator: mesAuth?.operator ? { employee_id: mesAuth.operator.employee_id, name: mesAuth.operator.name || "" } : null,
+      wo: wo?.mo ? { line: wo.line || "", mo: wo.mo, model: wo.model || "" } : null,
+      locked: stations.filter((s) => locked.has(s.id)).map((s) => s.id),
+      scanner: locked.size > 0 && modbusStatus ? { ok: modbusStatus.ok !== false, text: modbusStatus.text || "" } : null,
+    }),
+    [showSettings, mesAuth, wo?.mo, wo?.line, wo?.model, stations, locked, modbusStatus]
+  );
+  const terminalStatusJson = JSON.stringify(terminalStatus);
+  const [announcements, setAnnouncements] = useState([]); // ประกาศที่ server บอกว่าเครื่องนี้ยังไม่รับทราบ
+  const [ackedAnnouncements, setAckedAnnouncements] = useState(() => loadJson(MES_ACKED_KEY, []));
+  const terminalConfigRef = useRef(terminalConfig);
+  const terminalStatusRef = useRef(terminalStatus);
+  const syncRef = useRef(loadJson(MES_SYNC_KEY, null) || { rev: 0, json: "" });
+  const syncBusyRef = useRef(false);
+  const syncAgainRef = useRef(false);
+  const staffRef = useRef(staff);
+  const readHeadersRef = useRef(readHeaders);
+  useEffect(() => {
+    terminalConfigRef.current = terminalConfig;
+    terminalStatusRef.current = terminalStatus;
+    staffRef.current = staff;
+    readHeadersRef.current = readHeaders;
+  }, [terminalConfig, terminalStatus, staff, readHeaders]);
+
+  const saveSync = (rev, json) => {
+    syncRef.current = { rev, json };
+    saveJson(MES_SYNC_KEY, syncRef.current);
+  };
+
+  // ค่าตั้งจากหน้า Home → ใช้ทันที / station ที่ค่าเปลี่ยนหรือถูกลบ (เปลี่ยนเครื่องสแกน = ทุก station) ที่ Lock อยู่ → Unlock
+  const applyRemoteConfig = useCallback(
+    (raw, rev, by) => {
+      const next = normalizeConfig(raw);
+      const prev = terminalConfigRef.current;
+      const scannerChanged = JSON.stringify(prev.scanner) !== JSON.stringify(next.scanner);
+      const affected = new Set(scannerChanged ? prev.stations.map((s) => s.id) : changedStationIds(prev, next));
+      const unlocked = stationsRef.current.filter((s) => lockedRef.current.has(s.id) && affected.has(s.id));
+      if (unlocked.length) {
+        setLocked((p) => {
+          const n = new Set([...p].filter((id) => !affected.has(id)));
+          saveJson(MES_LOCKED_KEY, [...n]);
+          return n;
+        });
+        if (defectPopupRef.current && affected.has(defectPopupRef.current.stationId)) setDefectPopup(null);
+      }
+      saveJson(MES_TERMINAL_KEY, next.terminal);
+      setTerminal(next.terminal);
+      setTerminalInput(next.terminal);
+      if (next.terminal !== prev.terminal) setLogs([]);
+      saveJson(MES_MODBUS_KEY, next.scanner);
+      setModbusCfg(next.scanner);
+      if (scannerChanged) {
+        lastSeenRef.current = "";
+        setModbusForm(next.scanner ? { ...EMPTY_MODBUS_FORM, ...next.scanner } : EMPTY_MODBUS_FORM);
+        setTestResult(null);
+      }
+      setStations(next.stations);
+      saveJson(MES_QUAL_KEY, next.qualStations);
+      setQualStations(next.qualStations);
+      saveJson(MES_SEND_KEY, next.sendOptions);
+      setSendOptions(next.sendOptions);
+      setDelayInput(String(next.sendOptions.delay_sec));
+      setStationForm(null);
+      terminalConfigRef.current = next;
+      saveSync(rev, JSON.stringify(next));
+      const who = by?.name || by?.employee_id;
+      setMessage({
+        type: unlocked.length ? "error" : "ok",
+        text: `ค่าตั้งของเครื่องนี้ถูกแก้จากหน้า Home${who ? ` โดย ${who}` : ""}${
+          unlocked.length ? ` — Unlock ${unlocked.map((s) => s.label || s.station).join(", ")} แล้ว กด Lock ใหม่` : ""
+        }`,
+      });
+    },
+    [setStations]
+  );
+
+  const syncTerminal = useCallback(async () => {
+    if (syncBusyRef.current) {
+      syncAgainRef.current = true;
+      return;
+    }
+    syncBusyRef.current = true;
+    try {
+      do {
+        syncAgainRef.current = false;
+        const authed = Boolean(mesAuthRef.current || staffRef.current);
+        const sentJson = JSON.stringify(terminalConfigRef.current);
+        const res = authed
+          ? await fetch(`${API_URL}/mes/terminals/report`, {
+              method: "POST",
+              headers: readHeadersRef.current(),
+              body: JSON.stringify({
+                deviceId, baseRev: syncRef.current.rev, config: terminalConfigRef.current, status: terminalStatusRef.current,
+              }),
+            })
+          : await fetch(`${API_URL}/mes/terminals/pending?device=${encodeURIComponent(deviceId)}&rev=${syncRef.current.rev}&touch=1`);
+        if (!res.ok) return; // server เก่า (ยังไม่มี API นี้) / token หมดอายุ — รอบหน้าค่อยลองใหม่
+        const data = (await res.json().catch(() => ({})))?.data;
+        if (!data) return;
+        if (Array.isArray(data.announcements)) setAnnouncements(data.announcements);
+        if (data.config) applyRemoteConfig(data.config, data.rev, data.updatedBy);
+        else if (authed) {
+          saveSync(data.rev, sentJson); // server รับค่าของเครื่องแล้ว
+          if (JSON.stringify(terminalConfigRef.current) !== sentJson) syncAgainRef.current = true; // แก้ระหว่างส่ง
+        }
+      } while (syncAgainRef.current);
+    } catch {
+      // ต่อ server ไม่ได้ — รอบหน้าค่อยส่ง (ค่าตั้งยังอยู่ในเบราว์เซอร์)
+    } finally {
+      syncBusyRef.current = false;
+    }
+  }, [applyRemoteConfig]);
+
+  // ค่าตั้ง / สถานะเปลี่ยน → รายงานหลังนิ่ง 1.5 วิ / ทุก 60 วิ
+  useEffect(() => {
+    const timer = setTimeout(syncTerminal, 1500);
+    return () => clearTimeout(timer);
+  }, [terminalConfigJson, terminalStatusJson, mesAuth, staff, syncTerminal]);
+  useEffect(() => {
+    const timer = setInterval(syncTerminal, TERMINAL_REPORT_MS);
+    return () => clearInterval(timer);
+  }, [syncTerminal]);
+  useEffect(() => {
+    const join = () => socket.emit("mes:terminal");
+    const onConfig = (evt) => {
+      if (Number(evt?.rev) > syncRef.current.rev) syncTerminal();
+    };
+    const onAnnouncement = () => syncTerminal();
+    if (socket.connected) join();
+    socket.on("connect", join);
+    socket.on("mes_terminal_config", onConfig);
+    socket.on("mes_announcement", onAnnouncement);
+    return () => {
+      socket.off("connect", join);
+      socket.off("mes_terminal_config", onConfig);
+      socket.off("mes_announcement", onAnnouncement);
+    };
+  }, [syncTerminal]);
+
+  // ---------- ประกาศจากหน้า Home (popup จนกว่าจะกดรับทราบ) ----------
+  //  auto = ปิดเองเมื่อครบเวลา (durationSec) — ไม่แย่ง focus ช่องสแกน scanner แบบคีย์บอร์ดจึงสแกนต่อได้ระหว่าง popup
+  const ackAnnouncement = useCallback((id, { reload = false, auto = false } = {}) => {
+    setAckedAnnouncements((prev) => {
+      const next = [...prev.filter((x) => x !== id), id].slice(-100);
+      saveJson(MES_ACKED_KEY, next);
+      return next;
+    });
+    fetch(`${API_URL}/mes/announcements/${encodeURIComponent(id)}/ack`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceId, auto }),
+      keepalive: true,
+    })
+      .catch(() => {})
+      .finally(() => {
+        if (reload) window.location.reload();
+      });
+  }, []);
+  const currentAnnouncement = announcements.find((a) => !ackedAnnouncements.includes(a.id));
+  const announcementQueue = announcements.filter((a) => !ackedAnnouncements.includes(a.id)).length;
+  const annId = currentAnnouncement?.id;
+  const annDuration = Number(currentAnnouncement?.durationSec) || 0;
+  const [annLeft, setAnnLeft] = useState({ id: null, left: 0 });
+  useEffect(() => {
+    if (!annId || annDuration <= 0) return;
+    const start = Date.now();
+    const iv = setInterval(() => setAnnLeft({ id: annId, left: Math.max(0, annDuration - Math.floor((Date.now() - start) / 1000)) }), 1000);
+    const to = setTimeout(() => ackAnnouncement(annId, { auto: true }), annDuration * 1000);
+    return () => {
+      clearInterval(iv);
+      clearTimeout(to);
+    };
+  }, [annId, annDuration, ackAnnouncement]);
+  const renderAnnouncement = () => {
+    const a = currentAnnouncement;
+    if (!a) return null;
+    const urgent = a.level === "urgent";
+    const left = annDuration > 0 ? (annLeft.id === a.id ? annLeft.left : annDuration) : null;
+    return (
+      <div className="fixed inset-0 z-[60] bg-black/60 flex items-center justify-center p-4">
+        <div className={`w-full max-w-xl rounded-3xl border-4 p-6 space-y-4 shadow-2xl ${urgent ? "border-rose-500" : "border-blue-500"} ${
+          isDarkMode ? "bg-[#1E293B]" : "bg-white"}`}>
+          <div className={`flex items-center gap-2 text-xl font-black ${urgent ? "text-rose-500" : "text-blue-500"}`}>
+            {urgent ? "🚨 ประกาศด่วน" : "📢 ประกาศ"}
+            {announcementQueue > 1 && <span className="text-xs font-bold text-gray-400">(อีก {announcementQueue - 1} ประกาศ)</span>}
+          </div>
+          <div className={`text-2xl font-bold whitespace-pre-wrap break-words ${isDarkMode ? "text-white" : "text-gray-900"}`}>{a.text}</div>
+          <div className="text-xs text-gray-400">
+            จาก {a.by?.name || a.by?.employee_id || "-"} · {formatTime(a.at)}
+            {left !== null && <span className="font-bold"> · ปิดเองใน {left} วินาที</span>}
+          </div>
+          <div className="flex flex-wrap justify-end gap-2">
+            {a.reload && (
+              <button type="button" className="px-6 py-3 rounded-xl text-base font-black bg-amber-500 hover:bg-amber-600 text-white"
+                onClick={() => ackAnnouncement(a.id, { reload: true })}>
+                ↻ รีเฟรชหน้าจอตอนนี้
+              </button>
+            )}
+            <button type="button" className={`px-6 py-3 rounded-xl text-base font-black text-white ${urgent ? "bg-rose-600 hover:bg-rose-700" : "bg-blue-600 hover:bg-blue-700"}`}
+              onClick={() => ackAnnouncement(a.id)}>
+              รับทราบ
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   // ---------- โหลดข้อมูล ----------
   const fetchLogs = useCallback(async () => {
@@ -1118,7 +1334,9 @@ export default function MesUpdate({ isDarkMode = false }) {
           </div>
           <p className="text-[11px] text-gray-400">
             ใช้ระบุเครื่องในไฟล์ประวัติ (D:\MES logs) — การตั้งค่าทั้งหมดในหน้านี้เก็บในเบราว์เซอร์ของเครื่องนี้
-            (ถ้าล้างข้อมูลเบราว์เซอร์ ต้องตั้งค่าใหม่)
+            และส่งขึ้น server ด้วย: ME / Admin ดูและแก้ได้จากหน้า Home แท็บ <b>MES Terminals</b>
+            (ล้างข้อมูลเบราว์เซอร์ = ได้รหัสเครื่องใหม่ ใช้ "คัดลอกค่าตั้งจากเครื่องเดิม" ในแท็บนั้นได้)
+            <br />รหัสเครื่องนี้ (Device ID): <span className="font-mono font-bold">{deviceId}</span>
           </p>
           <div className="flex flex-wrap gap-2">
             <input className={`${input} w-64`} placeholder="เช่น STF32-PC1"
@@ -1779,6 +1997,7 @@ export default function MesUpdate({ isDarkMode = false }) {
   if (showSettings) {
     return (
       <div className={wrapper}>
+        {renderAnnouncement()}
         {header}
         {messageBar}
         {renderSettings()}
@@ -1788,18 +2007,22 @@ export default function MesUpdate({ isDarkMode = false }) {
 
   if (!mesAuth) {
     return (
-      <MesLogin
-        onLoggedIn={applyOperatorAuth}
-        onOpenSettings={openSettings}
-        terminal={terminal}
-        qualStations={qualStations}
-        message={message?.type === "error" ? message.text : ""}
-      />
+      <>
+        {renderAnnouncement()}
+        <MesLogin
+          onLoggedIn={applyOperatorAuth}
+          onOpenSettings={openSettings}
+          terminal={terminal}
+          qualStations={qualStations}
+          message={message?.type === "error" ? message.text : ""}
+        />
+      </>
     );
   }
 
   return (
     <div className={wrapper}>
+      {renderAnnouncement()}
       {passPopup && (
         <div className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none">
           <div className="px-16 py-8 rounded-3xl bg-emerald-600 text-white text-7xl font-black shadow-2xl">PASS</div>

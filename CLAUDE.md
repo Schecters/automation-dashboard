@@ -88,7 +88,7 @@ git push
 | `excel/` | ExcelSearchContent, AutoTriggerExcel | `excelConfigs.js`, `excelGraph.js` |
 | `plc/` | StepCustom | `plc.js` |
 | `users/` | UserManagementContent, AuditLogContent | `users.js`, `auth.js` |
-| `mes/` | MesUpdate (+ `pages/MesLogin.jsx`), MesOutputContent (แท็บ MES Output ใน Home) | `mes.js` + `lib/mesClient.js`, `lib/mesLog.js`, `lib/operatorExams.js` |
+| `mes/` | MesUpdate (+ `pages/MesLogin.jsx`), MesOutputContent (แท็บ MES Output ใน Home), MesTerminalsContent (แท็บ MES Terminals) | `mes.js` + `lib/mesClient.js`, `lib/mesLog.js`, `lib/operatorExams.js`, `lib/mesTerminals.js`, `lib/mesAnnouncements.js` (+ `src/shared/mesTerminalConfig.js`) |
 | `dashboard/` | OverallContent (ภาพรวม ดึงหลายเรื่อง), ApiDocContent (คู่มือ API) | หลายไฟล์ |
 | `defects/` | DefectCodeContent (อาการงานเสีย), DefectHistoryContent (ประวัติงานเสีย) | `defects.js` |
 | `common/` | NotificationBell, DarkModeToggle | `notifications.js` |
@@ -161,7 +161,19 @@ git push
     station ไม่สำเร็จ → ส่ง station ถัดไปต่อ (`continue_on_error`, default เปิด / ปิด = หยุด)
   - การตั้งค่าของแต่ละเครื่อง เก็บในเบราว์เซอร์เครื่องนั้น: `mesTerminal` (ชื่อเครื่อง), `mesModbus`, `mesStations`, `mesQualStations` (เกณฑ์ความสามารถ),
     `mesSendOptions` (`{ delay_sec, continue_on_error }`)
-    แก้ได้เฉพาะ ME, admin (หน้าตั้งค่าต้อง login) / ล้างข้อมูลเบราว์เซอร์ = ต้องตั้งค่าใหม่
+    แก้ได้เฉพาะ ME, admin (หน้าตั้งค่าต้อง login) / ล้างข้อมูลเบราว์เซอร์ = ได้ Device ID ใหม่ (ใช้ "คัดลอกค่าตั้งจากเครื่องอื่น" ในแท็บ MES Terminals)
+  - **MES Terminals** (แท็บใน Home, admin / me, `src/components/mes/MesTerminalsContent.jsx`): ดู / แก้ค่าตั้งของทุกเครื่อง /MES + ประกาศ popup
+    - เครื่องรายงานค่าตั้ง + สถานะ (operator / WO / station ที่ Lock / เครื่องสแกน) ทุก 60 วิ + ทันทีที่เปลี่ยน: `POST /api/mes/terminals/report`
+      (ยังไม่ login = `GET /api/mes/terminals/pending?device=&rev=&touch=1` ไม่ต้อง token) · IP = ที่ server เห็น (`getClientIp`) DHCP เปลี่ยนก็ตาม
+    - เก็บเป็นไฟล์ **ไม่ใช้ DB**: `<MES_LOG_DIR>\terminals\<deviceId>.json` (`src/api/lib/mesTerminals.js`) · deviceId = `localStorage.deviceId` (`src/socket.js`)
+    - ค่าตั้งใช้ `rev` ตัดสินใครใหม่กว่า: เครื่องส่ง `baseRev` (`mesConfigSync` ในเบราว์เซอร์) / server ใหม่กว่า = ค่าจากหน้า Home ชนะ
+      หน้า Home แก้ (`PUT /api/mes/terminals/:deviceId/config` ต้องส่ง `baseRev` ตรง ไม่งั้น 409) → socket `mes_terminal_config` ไปห้อง `mesterm:<deviceId>`
+      (หน้า /MES emit `mes:terminal` เพื่อเข้าห้อง — `lib/realtime.js`) → เครื่องใช้ทันที, station ที่ Lock อยู่และค่าเปลี่ยน (เปลี่ยนเครื่องสแกน = ทุก station) ถูก Unlock
+    - รูปแบบ / normalize ค่าตั้งใช้ร่วมกันหน้าเว็บ + API: `src/shared/mesTerminalConfig.js` · COM port ของ Scanner เลือกได้ที่เครื่องเท่านั้น
+    - **ประกาศ** (`src/api/lib/mesAnnouncements.js`, ไฟล์ `<MES_LOG_DIR>\mes_announcements.json`): ส่งถึงทุกเครื่อง / ตาม Line / เลือกเครื่อง,
+      `durationSec` = popup ปิดเองกี่วินาที (0 = จนกดรับทราบ), ด่วน (แดง), ปุ่มรีเฟรชหน้าจอ, หมดอายุ 1 ชม.-3 วัน — เครื่องที่ปิดอยู่เปิดมาก่อนหมดอายุก็เห็น
+      `POST /api/mes/announcements` (+ `/:id/cancel`) → socket `mes_announcement` → เครื่องดึงผ่าน report / pending · กดรับทราบ / ปิดเอง = `POST /:id/ack` (`acks[deviceId] = { at, auto }`)
+      popup ไม่แย่ง focus ช่องสแกน — ระหว่าง popup สแกนส่งงานได้ตามปกติ
   - ประวัติการส่ง: ไฟล์ CSV ที่ `MES_LOG_DIR` (default `D:\MES logs`) — `YYYY-MM-DD.csv` และ `login_YYYY-MM.csv` (`src/api/lib/mesLog.js`)
   - ยอด OK / NG ของกะปัจจุบัน (กะเช้า 07:40-19:40 / กะดึก 19:40-07:40) นับจากไฟล์ CSV เดียวกัน เฉพาะที่ส่งสำเร็จ
     (OK = PASS/INPUT, NG = FAIL) แสดงเป็นกล่องใหญ่ข้างปุ่ม Lock ของแต่ละ station: `GET /api/mes/shift-summary?terminal=` (`readShiftSummary`)
