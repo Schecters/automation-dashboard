@@ -298,8 +298,8 @@ export default function MesUpdate({ isDarkMode = false }) {
   //  เครื่องรายงานค่าตั้ง + สถานะ (ค่าเปลี่ยน / ทุก 60 วิ) — server ใหม่กว่า (มีคนแก้จากหน้า Home) = ใช้ค่าของ server
   //  ยังไม่ login: ถามแค่ "มีค่าใหม่ไหม" (pending) เพราะหน้า login ก็ใช้เกณฑ์ความสามารถของเครื่อง
   const terminalConfig = useMemo(
-    () => normalizeConfig({ terminal, scanner: modbusCfg, stations, qualStations, sendOptions }),
-    [terminal, modbusCfg, stations, qualStations, sendOptions]
+    () => normalizeConfig({ terminal, scanner: modbusCfg, stations, qualStations, sendOptions, wo: savedWo }),
+    [terminal, modbusCfg, stations, qualStations, sendOptions, savedWo]
   );
   const terminalConfigJson = useMemo(() => JSON.stringify(terminalConfig), [terminalConfig]);
   const terminalStatus = useMemo(
@@ -334,13 +334,21 @@ export default function MesUpdate({ isDarkMode = false }) {
     saveJson(MES_SYNC_KEY, syncRef.current);
   };
 
-  // ค่าตั้งจากหน้า Home → ใช้ทันที / station ที่ค่าเปลี่ยนหรือถูกลบ (เปลี่ยนเครื่องสแกน = ทุก station) ที่ Lock อยู่ → Unlock
+  // ค่าตั้งจากหน้า Home → ใช้ทันที / station ที่ค่าเปลี่ยนหรือถูกลบที่ Lock อยู่ → Unlock
+  //  (เปลี่ยนเครื่องสแกน / เปลี่ยน WO = ทุก station — WO ใช้ร่วมกันทุก station และเปลี่ยนได้เมื่อไม่มี station Lock เท่านั้น)
   const applyRemoteConfig = useCallback(
     (raw, rev, by) => {
       const next = normalizeConfig(raw);
       const prev = terminalConfigRef.current;
       const scannerChanged = JSON.stringify(prev.scanner) !== JSON.stringify(next.scanner);
-      const affected = new Set(scannerChanged ? prev.stations.map((s) => s.id) : changedStationIds(prev, next));
+      const woChanged = JSON.stringify(prev.wo) !== JSON.stringify(next.wo);
+      const affected = new Set(scannerChanged || woChanged ? prev.stations.map((s) => s.id) : changedStationIds(prev, next));
+      if (woChanged) {
+        saveJson(MES_WO_KEY, next.wo);
+        setWoState(next.wo);
+        if (next.wo?.line) setWoLine(next.wo.line);
+        setWoProgress(null);
+      }
       const unlocked = stationsRef.current.filter((s) => lockedRef.current.has(s.id) && affected.has(s.id));
       if (unlocked.length) {
         setLocked((p) => {
@@ -374,6 +382,7 @@ export default function MesUpdate({ isDarkMode = false }) {
       setMessage({
         type: unlocked.length ? "error" : "ok",
         text: `ค่าตั้งของเครื่องนี้ถูกแก้จากหน้า Home${who ? ` โดย ${who}` : ""}${
+          woChanged ? ` — WO เปลี่ยนเป็น ${next.wo ? `${next.wo.mo}${next.wo.model ? ` (${next.wo.model})` : ""}` : "(ยังไม่เลือก)"}` : ""}${
           unlocked.length ? ` — Unlock ${unlocked.map((s) => s.label || s.station).join(", ")} แล้ว กด Lock ใหม่` : ""
         }`,
       });

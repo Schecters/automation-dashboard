@@ -168,7 +168,8 @@ git push
     - เก็บเป็นไฟล์ **ไม่ใช้ DB**: `<MES_LOG_DIR>\terminals\<deviceId>.json` (`src/api/lib/mesTerminals.js`) · deviceId = `localStorage.deviceId` (`src/socket.js`)
     - ค่าตั้งใช้ `rev` ตัดสินใครใหม่กว่า: เครื่องส่ง `baseRev` (`mesConfigSync` ในเบราว์เซอร์) / server ใหม่กว่า = ค่าจากหน้า Home ชนะ
       หน้า Home แก้ (`PUT /api/mes/terminals/:deviceId/config` ต้องส่ง `baseRev` ตรง ไม่งั้น 409) → socket `mes_terminal_config` ไปห้อง `mesterm:<deviceId>`
-      (หน้า /MES emit `mes:terminal` เพื่อเข้าห้อง — `lib/realtime.js`) → เครื่องใช้ทันที, station ที่ Lock อยู่และค่าเปลี่ยน (เปลี่ยนเครื่องสแกน = ทุก station) ถูก Unlock
+      (หน้า /MES emit `mes:terminal` เพื่อเข้าห้อง — `lib/realtime.js`) → เครื่องใช้ทันที, station ที่ Lock อยู่และค่าเปลี่ยน (เปลี่ยนเครื่องสแกน / เปลี่ยน WO = ทุก station) ถูก Unlock
+      **WO** (`wo` = `mesWo`) อยู่ในค่าตั้งชุดนี้ — operator เลือก WO ที่เครื่อง = rev ใหม่เหมือนกัน / หน้า Home เลือก WO จาก `/api/mes/molist` ของ Line ใน station
     - รูปแบบ / normalize ค่าตั้งใช้ร่วมกันหน้าเว็บ + API: `src/shared/mesTerminalConfig.js` · COM port ของ Scanner เลือกได้ที่เครื่องเท่านั้น
     - **ประกาศ** (`src/api/lib/mesAnnouncements.js`, ไฟล์ `<MES_LOG_DIR>\mes_announcements.json`): ส่งถึงทุกเครื่อง / ตาม Line / เลือกเครื่อง,
       `durationSec` = popup ปิดเองกี่วินาที (0 = จนกดรับทราบ), ด่วน (แดง), ปุ่มรีเฟรชหน้าจอ, หมดอายุ 1 ชม.-3 วัน — เครื่องที่ปิดอยู่เปิดมาก่อนหมดอายุก็เห็น

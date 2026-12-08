@@ -1,6 +1,6 @@
 // ค่าตั้งของเครื่อง /MES 1 เครื่อง — ใช้ร่วมกันทั้งหน้าเว็บ (MesUpdate, MesTerminalsContent) และ API (lib/mesTerminals.js)
 // normalizeConfig ต้อง idempotent (normalize ซ้ำได้ค่าเดิม) เพราะใช้ JSON ของผลลัพธ์เทียบว่าค่าเปลี่ยนไหม
-//  { terminal, scanner, stations, qualStations, sendOptions }
+//  { terminal, scanner, stations, qualStations, sendOptions, wo }
 //  - scanner: null = ไม่ต่อเครื่องสแกน / { mode: "tcp" | "modbus" | "serial", ... } (ช่องเดียวกับ mesModbus ในเบราว์เซอร์)
 //  - stations: เรียงบนลงล่าง = ลำดับที่ส่ง
 
@@ -90,12 +90,19 @@ const normalizeQual = (raw) => {
   return list;
 };
 
+// WO ที่เลือก (ใช้กับทุก station) — null = ยังไม่เลือก / ค่าเดียวกับ mesWo ในเบราว์เซอร์
+export const normalizeWo = (w) => {
+  const mo = str(w?.mo, 50);
+  return mo ? { line: str(w?.line, 100), mo, model: str(w?.model, 100) } : null;
+};
+
 export const normalizeConfig = (c) => ({
   terminal: str(c?.terminal, 100),
   scanner: normalizeScanner(c?.scanner),
   stations: normalizeStations(c?.stations),
   qualStations: normalizeQual(c?.qualStations),
   sendOptions: normalizeSendOptions(c?.sendOptions),
+  wo: normalizeWo(c?.wo),
 });
 
 export const configJson = (c) => JSON.stringify(normalizeConfig(c));

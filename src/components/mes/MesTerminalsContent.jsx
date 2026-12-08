@@ -50,7 +50,7 @@ const annMatches = (a, t) => {
   return true;
 };
 const SECTION_LABEL = {
-  terminal: "ชื่อเครื่อง", scanner: "เครื่องสแกน", stations: "Station ที่ส่ง", qualStations: "เกณฑ์ความสามารถ", sendOptions: "Delay / ส่งต่อ",
+  terminal: "ชื่อเครื่อง", scanner: "เครื่องสแกน", stations: "Station ที่ส่ง", wo: "WO", qualStations: "เกณฑ์ความสามารถ", sendOptions: "Delay / ส่งต่อ",
 };
 
 export default function MesTerminalsContent({ isDarkMode = false }) {
@@ -123,6 +123,21 @@ export default function MesTerminalsContent({ isDarkMode = false }) {
     }
   }, []);
 
+  // WO ของแต่ละ Line จาก MES (ชุดเดียวกับหน้า /MES)  line -> { list } | { error } | { loading }
+  const [moByLine, setMoByLine] = useState({});
+  const loadMoList = useCallback(async (line) => {
+    if (!line) return;
+    setMoByLine((p) => ({ ...p, [line]: { ...p[line], loading: true } }));
+    try {
+      const res = await fetch(`${API_URL}/mes/molist?line=${encodeURIComponent(line)}`, { headers: authHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!data.success) throw new Error(data.message || `HTTP ${res.status}`);
+      setMoByLine((p) => ({ ...p, [line]: { list: data.data } }));
+    } catch (err) {
+      setMoByLine((p) => ({ ...p, [line]: { error: `ดึง WO ของ ${line} ไม่ได้: ${err.message}` } }));
+    }
+  }, []);
+
   // ---------- จัดกลุ่มตาม Line ----------
   const groups = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -149,9 +164,12 @@ export default function MesTerminalsContent({ isDarkMode = false }) {
 
   // ---------- แก้ไข ----------
   const openEditor = (t) => {
-    setEditing({ deviceId: t.deviceId, baseRev: t.rev, original: normalizeConfig(t.config), form: normalizeConfig(t.config), stationForm: null, qualForm: { line: "", station: "" } });
+    const cfg = normalizeConfig(t.config);
+    setEditing({ deviceId: t.deviceId, baseRev: t.rev, original: cfg, form: cfg, stationForm: null, qualForm: { line: "", station: "" } });
     setMessage(null);
     if (lineInfo.length === 0) loadLineInfo();
+    const woLine = cfg.wo?.line || linesOf(cfg)[0];
+    if (woLine && !moByLine[woLine]?.list) loadMoList(woLine);
   };
   const setForm = (patch) => setEditing((e) => ({ ...e, form: { ...e.form, ...(typeof patch === "function" ? patch(e.form) : patch) } }));
   const setEd = (patch) => setEditing((e) => ({ ...e, ...patch }));
@@ -747,6 +765,67 @@ export default function MesTerminalsContent({ isDarkMode = false }) {
               </div>
             ))}
           </div>
+
+          {/* WO (ใช้กับทุก station) */}
+          {(() => {
+            const formLines = linesOf(f);
+            const woLine = f.wo?.line && formLines.includes(f.wo.line) ? f.wo.line : formLines[0] || "";
+            const mo = moByLine[woLine] || {};
+            const mos = mo.list || [];
+            const lockedNow = (target?.status?.locked || []).length;
+            return (
+              <div className={`rounded-xl p-3 space-y-2 ${sub}`}>
+                <div className={`text-sm font-bold ${textMain}`}>
+                  WO — ใช้กับทุก station{" "}
+                  <span className="text-xs font-normal text-gray-400">
+                    ตอนนี้ที่เครื่อง: {target?.status?.wo?.mo ? `${target.status.wo.mo}${target.status.wo.model ? ` · ${target.status.wo.model}` : ""}` : "ยังไม่เลือก"}
+                  </span>
+                </div>
+                {formLines.length === 0 ? (
+                  <div className="text-[11px] text-gray-400">เพิ่ม station ก่อน ถึงจะเลือก WO ได้</div>
+                ) : (
+                  <div className="flex flex-wrap items-end gap-2">
+                    {formLines.length > 1 && (
+                      <div>
+                        <label className={label}>Line</label>
+                        <select className={`${input} w-36`} value={woLine}
+                          onChange={(e) => {
+                            const line = e.target.value;
+                            setForm({ wo: f.wo?.line === line ? f.wo : null });
+                            if (!moByLine[line]?.list) loadMoList(line);
+                          }}>
+                          {formLines.map((l) => <option key={l} value={l}>{l}</option>)}
+                        </select>
+                      </div>
+                    )}
+                    <div>
+                      <label className={label}>WO ({woLine})</label>
+                      <select className={`${input} w-80 max-w-full`} value={f.wo?.line === woLine ? f.wo.mo : ""}
+                        onChange={(e) => {
+                          const m = mos.find((x) => String(x.mo) === e.target.value);
+                          setForm({ wo: e.target.value ? { line: woLine, mo: e.target.value, model: m?.model || "" } : null });
+                        }}>
+                        <option value="">— ยังไม่เลือก —</option>
+                        {f.wo?.mo && f.wo.line === woLine && !mos.some((x) => String(x.mo) === f.wo.mo) && (
+                          <option value={f.wo.mo}>{f.wo.mo}{f.wo.model ? ` — ${f.wo.model}` : ""}</option>
+                        )}
+                        {mos.map((x) => <option key={x.mo} value={String(x.mo)}>{x.mo} — {x.model}</option>)}
+                      </select>
+                    </div>
+                    <button type="button" className={btnGhost} onClick={() => loadMoList(woLine)} disabled={mo.loading}>
+                      {mo.loading ? "กำลังโหลด..." : "↻ โหลด WO"}
+                    </button>
+                  </div>
+                )}
+                {mo.error && <div className="text-[11px] text-rose-500">{mo.error}</div>}
+                {JSON.stringify(f.wo) !== JSON.stringify(editing.original.wo) && lockedNow > 0 && (
+                  <div className="text-[11px] text-amber-500 font-bold">
+                    เครื่องนี้ Lock อยู่ {lockedNow} station — เปลี่ยน WO แล้วทุก station จะถูก Unlock ให้ operator ตรวจแล้วกด Lock ใหม่
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* 4) เกณฑ์ความสามารถ */}
           <div className={`rounded-xl p-3 space-y-2 ${sub}`}>
