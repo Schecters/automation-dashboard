@@ -175,6 +175,8 @@ git push
       `durationSec` = popup ปิดเองกี่วินาที (0 = จนกดรับทราบ), ด่วน (แดง), ปุ่มรีเฟรชหน้าจอ, หมดอายุ 1 ชม.-3 วัน — เครื่องที่ปิดอยู่เปิดมาก่อนหมดอายุก็เห็น
       `POST /api/mes/announcements` (+ `/:id/cancel`) → socket `mes_announcement` → เครื่องดึงผ่าน report / pending · กดรับทราบ / ปิดเอง = `POST /:id/ack` (`acks[deviceId] = { at, auto }`)
       popup ไม่แย่ง focus ช่องสแกน — ระหว่าง popup สแกนส่งงานได้ตามปกติ
+  - **รีเฟรชเองเมื่อเว็บรุ่นใหม่**: `vite build` เขียน `dist/version.json` (`{ build }`, plugin `build-id` ใน `vite.config.js`) + ฝังรหัสเดียวกันใน `import.meta.env.VITE_BUILD_ID`
+    หน้า /MES เช็คทุก 20 วิ / socket ต่อใหม่ / กลับมาที่แท็บ → ไม่ตรง = `location.reload()` ตอนว่าง (ไม่ได้ส่งงาน, ไม่เปิด popup งานเสีย / หน้าตั้งค่า) · `npm run dev` ไม่ทำ
   - ประวัติการส่ง: ไฟล์ CSV ที่ `MES_LOG_DIR` (default `D:\MES logs`) — `YYYY-MM-DD.csv` และ `login_YYYY-MM.csv` (`src/api/lib/mesLog.js`)
   - ยอด OK / NG ของกะปัจจุบัน (กะเช้า 07:40-19:40 / กะดึก 19:40-07:40) นับจากไฟล์ CSV เดียวกัน เฉพาะที่ส่งสำเร็จ
     (OK = PASS/INPUT, NG = FAIL) แสดงเป็นกล่องใหญ่ข้างปุ่ม Lock ของแต่ละ station: `GET /api/mes/shift-summary?terminal=` (`readShiftSummary`)

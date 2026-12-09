@@ -68,8 +68,23 @@ const chromaDevProxy = {
   '^/socket\\.io(?=/|\\?|$)': { target: 'http://127.0.0.1:5016', changeOrigin: true, secure: false, ws: true },
 };
 
+// 🔄 รหัส build: ทุกครั้งที่ build ใหม่ (launcher กด Restart หน้าเว็บ) ได้รหัสใหม่ → เขียน dist/version.json
+//  หน้า /MES เทียบกับรหัสที่ฝังในตัวเอง ไม่ตรง = มีเว็บรุ่นใหม่ → รีเฟรชเอง (ตอนไม่ได้ส่งงานอยู่)
+const BUILD_ID = Date.now().toString(36);
+const buildIdPlugin = {
+  name: 'build-id',
+  apply: 'build',
+  generateBundle() {
+    this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ build: BUILD_ID }) });
+  },
+};
+
 export default defineConfig(({ mode }) => ({
+  define: {
+    'import.meta.env.VITE_BUILD_ID': JSON.stringify(BUILD_ID),
+  },
   plugins: [
+    buildIdPlugin,
     react(),
     ...(ownCert ? [] : [basicSsl()]),
     tailwindcss(),
