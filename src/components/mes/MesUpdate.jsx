@@ -399,9 +399,11 @@ export default function MesUpdate({ isDarkMode = false }) {
     try {
       do {
         syncAgainRef.current = false;
-        const authed = Boolean(mesAuthRef.current || staffRef.current);
+        let authed = Boolean(mesAuthRef.current || staffRef.current);
         const sentJson = JSON.stringify(terminalConfigRef.current);
-        const res = authed
+        const pending = () =>
+          fetch(`${API_URL}/mes/terminals/pending?device=${encodeURIComponent(deviceId)}&rev=${syncRef.current.rev}&touch=1`);
+        let res = authed
           ? await fetch(`${API_URL}/mes/terminals/report`, {
               method: "POST",
               headers: readHeadersRef.current(),
@@ -409,8 +411,13 @@ export default function MesUpdate({ isDarkMode = false }) {
                 deviceId, baseRev: syncRef.current.rev, config: terminalConfigRef.current, status: terminalStatusRef.current,
               }),
             })
-          : await fetch(`${API_URL}/mes/terminals/pending?device=${encodeURIComponent(deviceId)}&rev=${syncRef.current.rev}&touch=1`);
-        if (!res.ok) return; // server เก่า (ยังไม่มี API นี้) / token หมดอายุ — รอบหน้าค่อยลองใหม่
+          : await pending();
+        // token ใช้ไม่ได้ (เช่น token dashboard เก่าค้างในเครื่องหน้าไลน์) → อย่างน้อยยังรับค่าตั้ง / ประกาศจากหน้า Home ได้
+        if (authed && res.status === 401) {
+          authed = false;
+          res = await pending();
+        }
+        if (!res.ok) return; // server เก่า (ยังไม่มี API นี้) — รอบหน้าค่อยลองใหม่
         const data = (await res.json().catch(() => ({})))?.data;
         if (!data) return;
         if (Array.isArray(data.announcements)) setAnnouncements(data.announcements);

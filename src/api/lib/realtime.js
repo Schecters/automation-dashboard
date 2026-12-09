@@ -206,7 +206,7 @@ export const initRealtime = (httpServer) => {
     // หน้า /MES (operator ไม่มี token dashboard = guest) ขอรับแจ้ง "ค่าตั้งถูกแก้จากหน้า Home" ของเครื่องตัวเอง
     // socket ส่งแค่เลข rev — ค่าตั้งจริงเครื่องดึงเองผ่าน /api/mes/terminals/pending
     socket.on('mes:terminal', () => {
-      if (/^[\w-]{3,64}$/.test(deviceId) && deviceId !== 'dev_guest') socket.join(`mesterm:${deviceId}`);
+      if (/^dev_[A-Za-z0-9_-]{3,60}$/.test(deviceId) && deviceId !== 'dev_guest') socket.join(`mesterm:${deviceId}`);
     });
 
     socket.on('operator:audit_log', (data, ack) => {

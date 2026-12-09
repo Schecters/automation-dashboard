@@ -18,7 +18,8 @@ const SEEN_WRITE_MS = 5 * 60 * 1000;
 export const REPORT_EVERY_SEC = 60; // เครื่องรายงานทุก 60 วิ
 export const ONLINE_MS = REPORT_EVERY_SEC * 2.5 * 1000;
 
-export const isDeviceId = (id) => typeof id === 'string' && /^[\w-]{3,64}$/.test(id) && id !== 'dev_guest';
+// รูปแบบเดียวกับที่ src/socket.js สร้าง ("dev_" + สุ่ม) — ใช้เป็นชื่อไฟล์ จึงห้ามชื่อแปลก ๆ (เช่น CON / NUL ของ Windows)
+export const isDeviceId = (id) => typeof id === 'string' && /^dev_[A-Za-z0-9_-]{3,60}$/.test(id) && id !== 'dev_guest';
 
 let cache = null; // Map deviceId -> entry
 let loading = null;
@@ -129,6 +130,9 @@ export const reportTerminal = async ({ deviceId, baseRev, config, status, ip, us
   if (e.config && e.rev > base) {
     // แก้จากหน้า Home หลังจากที่เครื่องรู้ล่าสุด → ค่าของ server ชนะ
     reply = { rev: e.rev, config: e.config, updatedBy: e.updatedBy || null };
+  } else if (!config || typeof config !== 'object') {
+    // ไม่มีค่าตั้งมาด้วย — อัปเดตแค่สถานะ ห้ามทับค่าตั้งด้วยค่าว่าง
+    reply = { rev: e.rev || 0 };
   } else {
     const next = normalizeConfig(config);
     if (!e.config || configJson(e.config) !== JSON.stringify(next)) {

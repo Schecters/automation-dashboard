@@ -183,9 +183,43 @@ export default function MesTerminalsContent({ isDarkMode = false }) {
 
   const target = editing ? list.find((t) => t.deviceId === editing.deviceId) : null;
 
+  // บันทึกชนกัน (409: ค่าที่เครื่องเปลี่ยนระหว่างเปิดหน้าแก้ เช่น operator เปลี่ยน WO)
+  //  → โหลดค่าล่าสุด แล้วใส่เฉพาะหัวข้อที่ผู้ใช้แก้ทับลงไป (หัวข้ออื่นใช้ค่าล่าสุดของเครื่อง) ให้กดบันทึกอีกครั้ง
+  const rebaseEditor = async () => {
+    try {
+      const res = await fetch(`${API_URL}/mes/terminals`, { headers: authHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) throw new Error(data.message || `HTTP ${res.status}`);
+      setList(data.data);
+      const latest = data.data.find((t) => t.deviceId === editing.deviceId);
+      if (!latest) {
+        setEditing(null);
+        setMessage({ type: "error", text: "เครื่องนี้ถูกลบออกจากรายการแล้ว" });
+        return;
+      }
+      const fresh = normalizeConfig(latest.config);
+      const mine = normalizeConfig(editing.form);
+      const merged = { ...fresh };
+      changedSections.forEach((k) => {
+        merged[k] = mine[k];
+      });
+      const theirs = Object.keys(SECTION_LABEL).filter((k) => JSON.stringify(fresh[k]) !== JSON.stringify(editing.original[k]));
+      setEditing((e) => ({ ...e, baseRev: latest.rev, original: fresh, form: merged }));
+      setMessage({
+        type: "error",
+        text: `ระหว่างนี้ค่าที่เครื่องเปลี่ยน (${theirs.map((k) => SECTION_LABEL[k]).join(", ") || "-"}) — โหลดค่าล่าสุดแล้ว` +
+          ` และคงสิ่งที่คุณแก้ (${changedSections.map((k) => SECTION_LABEL[k]).join(", ")}) ไว้ ตรวจแล้วกดบันทึกอีกครั้ง`,
+      });
+    } catch (err) {
+      setMessage({ type: "error", text: `ค่าตั้งถูกแก้ไปแล้ว และโหลดค่าล่าสุดไม่ได้: ${err.message} — ปิดแล้วเปิดใหม่` });
+    }
+  };
+
   const save = async () => {
     if (!editing || changedSections.length === 0) return;
     const cfg = normalizeConfig(editing.form);
+    // WO ต้องเป็นของ Line ที่ยังมี station (ลบ / เปลี่ยน Line ของ station ไปแล้ว = WO เดิมใช้ไม่ได้)
+    if (cfg.wo && !linesOf(cfg).includes(cfg.wo.line)) cfg.wo = null;
     if (cfg.scanner && cfg.scanner.mode !== "serial" && !cfg.scanner.modbus_host) {
       setMessage({ type: "error", text: "ใส่ IP เครื่องสแกน หรือเลือก \"ไม่ต่อเครื่องสแกน\"" });
       return;
@@ -206,8 +240,8 @@ export default function MesTerminalsContent({ isDarkMode = false }) {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
-        setMessage({ type: "error", text: data.message || `บันทึกไม่สำเร็จ (HTTP ${res.status})` });
-        if (res.status === 409) load();
+        if (res.status === 409) await rebaseEditor();
+        else setMessage({ type: "error", text: data.message || `บันทึกไม่สำเร็จ (HTTP ${res.status})` });
         return;
       }
       setList((prev) => prev.map((t) => (t.deviceId === data.data.deviceId ? data.data : t)));

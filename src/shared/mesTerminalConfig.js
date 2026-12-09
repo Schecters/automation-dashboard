@@ -49,8 +49,12 @@ export const normalizeScanner = (s) => {
 
 export const newStationId = () => `st_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
-export const normalizeStation = (s) => ({
-  id: str(s?.id, 60) || newStationId(),
+// id ว่าง (ข้อมูลรุ่นเก่า) → id คงที่จากลำดับ + Line / Station (ห้ามสุ่ม: normalize ต้องได้ค่าเดิมทุกครั้ง ไม่งั้นค่าตั้ง "เปลี่ยน" ตลอด)
+const fallbackStationId = (s, index) =>
+  `st_${index}_${`${s?.line ?? ""}_${s?.station ?? ""}`.replace(/[^\w-]/g, "").slice(0, 40)}`;
+
+export const normalizeStation = (s, index = 0) => ({
+  id: str(s?.id, 60) || fallbackStationId(s, index),
   label: str(s?.label, 100),
   line: str(s?.line, 100),
   section_name: str(s?.section_name, 100),
@@ -64,9 +68,9 @@ export const normalizeStation = (s) => ({
 const normalizeStations = (raw) => {
   const seen = new Set();
   const list = [];
-  for (const item of Array.isArray(raw) ? raw : []) {
+  for (const [index, item] of (Array.isArray(raw) ? raw : []).entries()) {
     if (!item || typeof item !== "object") continue;
-    const st = normalizeStation(item);
+    const st = normalizeStation(item, index);
     if (!st.line || !st.station || seen.has(st.id)) continue;
     seen.add(st.id);
     list.push(st);
