@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MES Output API Guide</title>
+<style>
+  @page { size: A4; margin: 16mm 15mm 16mm 15mm; }
+  :root { --ink:#1f2933; --muted:#5f6b7a; --line:#d7dde4; --accent:#0b5cad; --soft:#eef4fb; --ok:#127a46; --bad:#b42318; --code:#f5f7fa; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Arial, sans-serif; color: var(--ink); font-size: 10.5pt; line-height: 1.45; margin: 0; }
+  h1 { font-size: 22pt; margin: 0 0 4px; color: var(--accent); }
+  h2 { font-size: 14pt; margin: 22px 0 8px; padding-bottom: 4px; border-bottom: 2px solid var(--accent); break-after: avoid; }
+  h3 { font-size: 11.5pt; margin: 14px 0 6px; break-after: avoid; }
+  p { margin: 6px 0; }
+  .sub { color: var(--muted); margin-bottom: 14px; }
+  .meta { display: flex; gap: 18px; font-size: 9pt; color: var(--muted); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 6px 0; margin: 10px 0 16px; }
+  code { font-family: Consolas, "Courier New", monospace; font-size: 9.2pt; background: var(--code); padding: 1px 4px; border-radius: 3px; }
+  pre { font-family: Consolas, "Courier New", monospace; font-size: 8.8pt; background: var(--code); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 4px; padding: 8px 10px; margin: 6px 0 10px; white-space: pre-wrap; word-break: break-word; break-inside: avoid; }
+  table { width: 100%; border-collapse: collapse; margin: 6px 0 10px; font-size: 9.4pt; break-inside: avoid; }
+  th, td { border: 1px solid var(--line); padding: 5px 7px; text-align: left; vertical-align: top; }
+  th { background: var(--soft); font-weight: 600; }
+  td code { white-space: nowrap; }
+  .note { background: #fff8e6; border: 1px solid #f0d38a; border-radius: 4px; padding: 7px 10px; margin: 8px 0; break-inside: avoid; }
+  .key { background: var(--soft); border: 1px solid #c6d9ef; border-radius: 4px; padding: 8px 12px; margin: 10px 0; break-inside: avoid; }
+  .ok { color: var(--ok); font-weight: 600; } .bad { color: var(--bad); font-weight: 600; }
+  .flow { display: flex; align-items: stretch; gap: 6px; margin: 10px 0 6px; break-inside: avoid; }
+  .flow .box { flex: 1; border: 1px solid var(--accent); border-radius: 6px; padding: 7px 8px; font-size: 9pt; background: #fff; }
+  .flow .box b { display: block; color: var(--accent); margin-bottom: 2px; }
+  .flow .arrow { align-self: center; color: var(--accent); font-weight: 700; }
+  .method { display: inline-block; font-family: Consolas, monospace; font-weight: 700; font-size: 9pt; padding: 1px 6px; border-radius: 3px; color: #fff; background: var(--accent); margin-right: 6px; }
+  .method.get { background: var(--ok); }
+  .endpoint { font-family: Consolas, monospace; font-size: 10pt; margin: 6px 0; }
+  ol, ul { margin: 6px 0; padding-left: 20px; } li { margin: 2px 0; }
+  .pb { break-before: page; }
+</style>
+</head>
+<body>
+
+<h1>Sending Results to MES Output</h1>
+<div class="sub">How an external program sends a test result through the Automation Dashboard so that it is recorded in MES and counted in the <b>MES Output</b> tab.</div>
+<div class="meta">
+  <span><b>Server:</b> <code>https://10.204.206.1:5173</code></span>
+  <span><b>Service:</b> MES Update (port 5004, reached through 5173)</span>
+  <span><b>Version:</b> December 2026</span>
+</div>
+
+<div class="key">
+  <b>In one sentence:</b> every successful call to <code>POST /api/mes/update-route</code> is sent to MES, written to the dashboard's MES log, and appears in MES Output immediately. There is no separate "push to MES Output" API — MES Output counts exactly what went through this endpoint and was accepted by MES.
+</div>
+
+<h2>1. How it works</h2>
+<div class="flow">
+  <div class="box"><b>1. Log in</b>Operator employee ID → token (valid until the next shift change)</div>
+  <div class="arrow">→</div>
+  <div class="box"><b>2. Look up</b>Line / Station / WO that exist in MES (optional but recommended)</div>
+  <div class="arrow">→</div>
+  <div class="box"><b>3. Send result</b><code>update-route</code> per piece, per station</div>
+  <div class="arrow">→</div>
+  <div class="box"><b>4. Dashboard</b>Sends to MES, writes <code>D:\MES logs\YYYY-MM-DD.csv</code>, emits <code>mes_updated</code></div>
+  <div class="arrow">→</div>
+  <div class="box"><b>5. MES Output</b>Adds +1 OK or NG live; included in all totals</div>
+</div>
+
+<h3>What gets counted</h3>
+<table>
+  <tr><th style="width:38%">Situation</th><th style="width:22%">HTTP result</th><th>Counted in MES Output?</th></tr>
+  <tr><td>MES accepted the result</td><td><code>200</code>, <code>success: true</code></td><td class="ok">Yes — PASS / INPUT = OK, FAIL = NG</td></tr>
+  <tr><td>MES rejected it (routing-check not OK, wrong route, etc.)</td><td><code>502</code>, <code>success: false</code></td><td class="bad">No (logged as failed only)</td></tr>
+  <tr><td>Same SN + same result sent again to the same station, back to back</td><td><code>200</code>, <code>skipped: true</code></td><td class="bad">No (not counted twice)</td></tr>
+  <tr><td>Missing / expired token</td><td><code>401</code></td><td class="bad">No (nothing logged)</td></tr>
+  <tr><td>Line, Station or WO not found in MES; bad input</td><td><code>400</code></td><td class="bad">No (nothing logged)</td></tr>
+</table>
+<div class="note">
+  <b>Not counted:</b> calls made straight to the MES server (<code>10.204.212.22:5207</code>) without going through the dashboard, and results posted to other dashboard APIs (for example <code>/api/chroma/ingest</code>). MES may have the data, but MES Output only reads the dashboard's own MES log.
+</div>
+
+<h2>2. Connection</h2>
+<ul>
+  <li><b>Base URL:</b> <code>https://10.204.206.1:5173</code> — all paths below start with <code>/api/mes/</code>.</li>
+  <li><b>HTTPS:</b> the server uses its own certificate (<code>C:\Website\certs\dashboard.crt</code>). Either install that certificate as trusted on the client PC, or check the certificate's SHA-256 fingerprint in your code (shown in the dashboard's <i>Test Config</i> page). Do not switch certificate checking off entirely.</li>
+  <li><b>Format:</b> JSON in and out, <code>Content-Type: application/json</code>, UTF-8.</li>
+  <li><b>Authentication:</b> header <code>Authorization: Bearer &lt;operator token&gt;</code> on every call after login.</li>
+</ul>
+
+<h2>3. Step 1 — Operator login</h2>
+<div class="endpoint"><span class="method">POST</span>/api/mes/operator-login</div>
+<table>
+  <tr><th style="width:24%">Field</th><th style="width:14%">Required</th><th>Description</th></tr>
+  <tr><td><code>employee_id</code></td><td>Yes</td><td>Operator employee ID (letters, digits, <code>-</code>, <code>_</code>; max 30). The operator must have a record in one of the exam-score Excel files.</td></tr>
+  <tr><td><code>terminal</code></td><td>No</td><td>Name of your PC / program. Only written to the login log.</td></tr>
+  <tr><td><code>qual_stations</code></td><td>No</td><td><code>[{"line":"L1","station":"ST1"}]</code> — require the operator to have passed the mandatory exams of these stations (same as the /MES competency setting).</td></tr>
+</table>
+<pre>Request
+{ "employee_id": "12345678", "terminal": "THERMISTOR-PC1" }
+
+Response 200
+{ "success": true,
+  "token": "eyJhbGciOi...",
+  "expires_at": "2026-12-08T12:40:00.000Z",
+  "operator": { "employee_id": "12345678", "name": "Somchai" } }
+
+Response 401  { "success": false, "message": "...no exam record for this employee ID..." }
+Response 503  { "success": false, "message": "...cannot read the exam Excel files..." }</pre>
+<div class="note">
+  <b>Token lifetime:</b> the token expires at the next shift change, <b>07:40</b> or <b>19:40</b> (Thailand time). Logging in less than 15 minutes before a shift change gives a token valid until the following change. When any call returns <code>401</code>, log in again and repeat the call.
+</div>
+
+<h2 class="pb">4. Step 2 — Look up Line, Station and WO (recommended)</h2>
+<p>The dashboard checks Line, Station and WO against MES on every send, so use these to fill your settings with values that exist. All accept the operator token.</p>
+
+<div class="endpoint"><span class="method get">GET</span>/api/mes/lineinfo?line=L1 <span style="color:var(--muted)">(omit <code>line</code> for all lines)</span></div>
+<pre>{ "success": true, "data": [ { "line": "L1", "section": "ASSY", "group": "G1", "station": "ST1" } ] }</pre>
+
+<div class="endpoint"><span class="method get">GET</span>/api/mes/molist?line=L1</div>
+<pre>{ "success": true, "data": [ { "mo": "1234567", "model": "MODEL-A", "line": "L1" } ] }</pre>
+
+<div class="endpoint"><span class="method get">GET</span>/api/mes/defect-codes?station=ST1 <span style="color:var(--muted)">(only needed for FAIL with a defect)</span></div>
+<pre>{ "success": true, "data": [ { "id": 12, "defect_code": "D01", "description": "Short circuit" } ] }</pre>
+
+<h2>5. Step 3 — Send one result</h2>
+<div class="endpoint"><span class="method">POST</span>/api/mes/update-route</div>
+<p>Call once per piece <b>per station</b>. If one scan must go to several stations, call them one after another in route order.</p>
+<table>
+  <tr><th style="width:22%">Field</th><th style="width:13%">Required</th><th>Description</th></tr>
+  <tr><td><code>sn</code></td><td>Yes</td><td>Serial number exactly as scanned (spaces inside are kept; line breaks and <code>}</code> are removed). Max 200.</td></tr>
+  <tr><td><code>line</code></td><td>Yes</td><td>MES Line name — must exist in <code>lineinfo</code>.</td></tr>
+  <tr><td><code>station</code></td><td>Yes</td><td>MES Station name of that line.</td></tr>
+  <tr><td><code>group</code></td><td>Recommended</td><td>MES Group name. Needed when the same station name exists in more than one group.</td></tr>
+  <tr><td><code>mo</code></td><td>Yes</td><td>Work order (WO) number — must belong to that line in <code>molist</code>.</td></tr>
+  <tr><td><code>result</code></td><td>Yes*</td><td><code>PASS</code> or <code>FAIL</code>. *Ignored when <code>mode</code> is <code>input</code> (recorded as <code>INPUT</code>).</td></tr>
+  <tr><td><code>mode</code></td><td>No</td><td><code>routing</code> (default): routing-check then routing-update. <code>input</code>: input-update for the first station of a route.</td></tr>
+  <tr><td><code>terminal</code></td><td>Recommended</td><td>Name of your PC / program. Shown in logs and used for the per-terminal shift counts. It is a label only — use a fixed, unique name.</td></tr>
+  <tr><td><code>barcode_prefix</code>, <code>barcode_length</code></td><td>input only</td><td>Barcode rule of an <code>input</code> station (length 0 = no check).</td></tr>
+  <tr><td><code>defect_id</code></td><td>FAIL only</td><td><code>id</code> from <code>defect-codes</code> — sends the defect code to MES and records it in Defect History.</td></tr>
+</table>
+
+<pre>Request (PASS)
+{ "terminal": "THERMISTOR-PC1", "sn": "SN0001234", "result": "PASS",
+  "mode": "routing", "line": "L1", "station": "ST1", "group": "G1", "mo": "1234567" }
+
+Response 200 — accepted, counted as OK
+{ "success": true, "result": "PASS", "message": "Sent PASS successfully",
+  "mes_response": "CHECK OK; UPDATE: ..." }
+
+Response 200 — duplicate, NOT counted again
+{ "success": true, "skipped": true, "result": "PASS", "message": "This SN was already sent PASS" }
+
+Response 502 — MES rejected, NOT counted
+{ "success": false, "result": "PASS", "message": "Routing not passed: ...", "mes_response": "CHECK: ..." }
+
+Response 400 — e.g. { "success": false, "message": "WO 1234567 not found for line L1 in MES" }</pre>
+<p style="font-size:9pt;color:var(--muted)">Messages are returned in Thai; check <code>success</code> and <code>skipped</code>, not the message text.</p>
+
+<h2 class="pb">6. Step 4 — Check the result in MES Output</h2>
+<p>Open the dashboard → <b>MES Output</b> tab. Successful sends appear immediately, grouped by Line / Station, by day and shift, and by Model / WO. To read the same numbers from a program (requires a <b>dashboard user</b> token, not an operator token):</p>
+<div class="endpoint"><span class="method get">GET</span>/api/mes/output-summary?from=2026-12-08&amp;to=2026-12-08&amp;line=&amp;shift=</div>
+<table>
+  <tr><th style="width:22%">Parameter</th><th>Description</th></tr>
+  <tr><td><code>from</code>, <code>to</code></td><td>Work date <code>YYYY-MM-DD</code>, both included, at most 93 days. A work day starts 07:40 — the night shift (19:40–07:40) belongs to the date it started.</td></tr>
+  <tr><td><code>line</code></td><td>Optional — one line only.</td></tr>
+  <tr><td><code>shift</code></td><td>Optional — <code>day</code> (07:40–19:40) or <code>night</code> (19:40–07:40).</td></tr>
+</table>
+<pre>{ "success": true, "data": {
+  "total":  { "ok": 120, "ng": 3 },
+  "lines":  [ { "line": "L1", "ok": 120, "ng": 3,
+                "stations": [ { "station": "ST1", "group": "G1", "ok": 60, "ng": 1 } ] } ],
+  "days":   [ { "date": "2026-12-08", "shift": "day", "line": "L1", "station": "ST1", "ok": 60, "ng": 1 } ],
+  "models": [ { "line": "L1", "station": "ST1", "model": "MODEL-A", "mo": "1234567", "ok": 60, "ng": 1 } ] } }</pre>
+<p><b>Live event:</b> after every send the server emits the socket.io event <code>mes_updated</code> with <code>{ terminal, success, result, at, line, group, station, model, mo }</code> (no SN or employee ID). MES Output uses it to add +1 without reloading.</p>
+
+<h2>7. Example — C# (.NET)</h2>
+<pre>using System.Net.Http;
+using System.Net.Http.Json;
+
+var http = new HttpClient { BaseAddress = new Uri("https://10.204.206.1:5173") };
+// Trust the dashboard certificate (installed in Windows), or validate its SHA-256 in
+// HttpClientHandler.ServerCertificateCustomValidationCallback. Never return true blindly.
+
+// 1) Log in (again whenever a call returns 401)
+var login = await http.PostAsJsonAsync("/api/mes/operator-login",
+    new { employee_id = "12345678", terminal = "THERMISTOR-PC1" });
+var auth = await login.Content.ReadFromJsonAsync&lt;LoginResponse&gt;();
+http.DefaultRequestHeaders.Authorization =
+    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", auth.token);
+
+// 2) Send one piece
+var res = await http.PostAsJsonAsync("/api/mes/update-route", new {
+    terminal = "THERMISTOR-PC1", sn = "SN0001234", result = "PASS", mode = "routing",
+    line = "L1", station = "ST1", group = "G1", mo = "1234567" });
+var body = await res.Content.ReadFromJsonAsync&lt;RouteResponse&gt;();
+
+if ((int)res.StatusCode == 401) { /* log in again, then resend */ }
+else if (body.success &amp;&amp; body.skipped != true) { /* counted in MES Output */ }
+else if (body.skipped == true)               { /* duplicate, already counted */ }
+else                                         { /* show body.message to the operator */ }
+
+record LoginResponse(bool success, string token, DateTime expires_at);
+record RouteResponse(bool success, bool? skipped, string result, string message, string mes_response);</pre>
+
+<h2>8. Example — command line (curl)</h2>
+<pre>curl --cacert dashboard.crt -X POST https://10.204.206.1:5173/api/mes/operator-login ^
+  -H "Content-Type: application/json" -d "{\"employee_id\":\"12345678\"}"
+
+curl --cacert dashboard.crt -X POST https://10.204.206.1:5173/api/mes/update-route ^
+  -H "Content-Type: application/json" -H "Authorization: Bearer &lt;token&gt;" ^
+  -d "{\"terminal\":\"TEST-PC\",\"sn\":\"SN0001234\",\"result\":\"PASS\",\"line\":\"L1\",\"station\":\"ST1\",\"group\":\"G1\",\"mo\":\"1234567\"}"</pre>
+
+<h2>9. Checklist before going live</h2>
+<ol>
+  <li>The operator ID can log in (has an exam record; passes the station's competency rule if you send <code>qual_stations</code>).</li>
+  <li>Line, Station, Group and WO are copied from <code>lineinfo</code> / <code>molist</code>, not typed by hand.</li>
+  <li><code>terminal</code> is a fixed, unique name for that PC.</li>
+  <li>Your program logs in again on <code>401</code> (shift change at 07:40 / 19:40).</li>
+  <li>Only treat <code>success: true</code> without <code>skipped</code> as a new count; show the <code>message</code> to the operator when <code>success</code> is false.</li>
+  <li>Multiple stations per piece are sent one at a time, in route order.</li>
+  <li>Send one test piece and confirm it appears in the MES Output tab for the correct Line / Station.</li>
+</ol>
+
+</body>
+</html>
