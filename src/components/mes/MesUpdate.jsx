@@ -4,7 +4,17 @@ import MesLogin from "../../pages/MesLogin";
 import {
   SERIAL_BAUDS, serialSupported, serialUnsupportedReason, serialPortLabel, pickSerialPort, openSerialScanner, testSerialScanner,
 } from "./serialScanner";
-import { normalizeConfig, normalizeSendOptions, changedStationIds, MAX_DELAY_SEC } from "../../shared/mesTerminalConfig";
+import { normalizeConfig, changedStationIds, MAX_DELAY_SEC } from "../../shared/mesTerminalConfig";
+import {
+  API_URL, MES_AUTH_KEY, MES_LOCKED_KEY, MES_TERMINAL_KEY, MES_STATIONS_KEY, MES_MODBUS_KEY, MES_QUAL_KEY, MES_WO_KEY,
+  WO_PROGRESS_POLL_MS, qualKey, MES_SEND_KEY, MES_SYNC_KEY, TERMINAL_REPORT_MS, MES_ACKED_KEY, loadSendOptions, wait,
+  POLL_INTERVAL_MS, STAFF_ROLES, PASS_POPUP_MS, loadJson, saveJson, loadMesAuth, loadDashboardStaff, formatTime,
+  EMPTY_STATION_FORM, isInputMode,
+} from "./update/storage";
+import {
+  scannerMode, isSerialMode, scannerReady, scannerAddrOf, bridgeRead, bridgeDisconnect, SOURCE_LABEL, EMPTY_MODBUS_FORM,
+} from "./update/scanner";
+import { mesStyles, resultBadge, statusPill } from "./update/styles";
 
 // 🏭 MES Update (เปิดที่ https://<server>:5173/MES)
 //  - operator login ด้วยรหัสพนักงาน → เลือก WO ครั้งเดียว (ใช้กับทุก station) → Lock station ที่จะใช้
@@ -14,153 +24,6 @@ import { normalizeConfig, normalizeSendOptions, changedStationIds, MAX_DELAY_SEC
 //  - สแกนด้วย scanner ที่ต่อเครื่อง (พิมพ์ลงช่อง + Enter) ได้ด้วย
 //  - การตั้งค่า (ชื่อเครื่อง / Modbus / station) ทำได้เฉพาะ ME และ admin — เก็บในเบราว์เซอร์ของเครื่องนี้ (ไม่ใช้ DB)
 //  - ประวัติการส่ง server เขียนเป็นไฟล์ CSV ที่ D:\MES logs
-const API_URL = "/api";
-const MES_AUTH_KEY = "mesAuth";
-const MES_LOCKED_KEY = "mesLockedStations";
-const MES_TERMINAL_KEY = "mesTerminal"; // ชื่อเครื่องนี้ (ใช้ระบุในไฟล์ log)
-const MES_STATIONS_KEY = "mesStations"; // station ของเครื่องนี้ เรียงบนลงล่าง
-const MES_MODBUS_KEY = "mesModbus"; // การเชื่อมต่อเครื่องสแกน (null = ไม่ใช้ Modbus)
-// เกณฑ์ความสามารถ operator ของเครื่องนี้ [{ line, station }] จาก Lines & Stations ของ dashboard (ว่าง = เช็คแค่เคยทำข้อสอบ)
-const MES_QUAL_KEY = "mesQualStations";
-const MES_WO_KEY = "mesWo"; // WO ที่เลือก { line, mo, model } ใช้กับทุก station
-const WO_PROGRESS_POLL_MS = 30000;
-const qualKey = (q) => `${q.line}|${q.station}`;
-// การส่งหลาย station ของเครื่องนี้: delay_sec = รอกี่วินาทีก่อนส่ง station ถัดไป,
-// continue_on_error = station ไหนส่งไม่สำเร็จ ก็ส่ง station ถัดไปต่อ
-const MES_SEND_KEY = "mesSendOptions";
-// rev / ค่าตั้งล่าสุดที่ตรงกับ server { rev, json } (หน้า Home แท็บ MES Terminals)
-const MES_SYNC_KEY = "mesConfigSync";
-const TERMINAL_REPORT_MS = 60000;
-const MES_ACKED_KEY = "mesAnnouncementsAcked"; // id ประกาศที่เครื่องนี้กดรับทราบแล้ว
-const loadSendOptions = normalizeSendOptions;
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const POLL_INTERVAL_MS = 700;
-const STAFF_ROLES = ["admin", "me"];
-
-// ค่าในเบราว์เซอร์ผิดรูปแบบ (เช่นแก้มือ / รุ่นเก่า) -> ใช้ค่าเริ่มต้น ไม่ให้ทั้งหน้าพัง
-const loadJson = (key, fallback) => {
-  try {
-    const v = JSON.parse(localStorage.getItem(key));
-    if (v === null || v === undefined) return fallback;
-    if (Array.isArray(fallback)) return Array.isArray(v) ? v : fallback;
-    if (typeof fallback === "string") return typeof v === "string" ? v : fallback;
-    if (fallback === null) return typeof v === "object" && !Array.isArray(v) ? v : null;
-    return v;
-  } catch {
-    return fallback;
-  }
-};
-const saveJson = (key, value) => {
-  try {
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // localStorage ใช้ไม่ได้ ก็ทำงานต่อได้ (แค่ไม่จำค่า)
-  }
-};
-
-const loadMesAuth = () => {
-  const a = loadJson(MES_AUTH_KEY, null);
-  if (!a?.token || !a?.expires_at || new Date(a.expires_at).getTime() <= Date.now()) return null;
-  return a;
-};
-
-// token dashboard ในเครื่องนี้ ถ้าเป็น ME/admin ใช้ตั้งค่าได้เลย
-const loadDashboardStaff = () => {
-  const token = localStorage.getItem("token") || localStorage.getItem("sessionToken");
-  const role = String(localStorage.getItem("userRole") || "").toLowerCase();
-  if (!token || !STAFF_ROLES.includes(role)) return null;
-  return { token, role, name: localStorage.getItem("userName") || "" };
-};
-
-const formatTime = (v) =>
-  v
-    ? new Date(v).toLocaleString("th-TH", {
-        timeZone: "Asia/Bangkok",
-        day: "numeric",
-        month: "short",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      })
-    : "-";
-
-// send_mode: "routing" = routing-check + routing-update (PASS/FAIL), "input" = input-update (ไม่มี PASS/FAIL)
-const EMPTY_STATION_FORM = {
-  id: null, label: "", line: "", section_name: "", group_name: "", station: "",
-  send_mode: "routing", barcode_prefix: "", barcode_length: 0,
-};
-const isInputMode = (st) => st?.send_mode === "input";
-// การเชื่อมต่อเครื่องสแกน: mode "tcp" = Keyence ส่งผลอ่านมาทาง TCP data port, "modbus" = อ่าน register
-// (ค่าที่บันทึกไว้รุ่นก่อนไม่มี mode = modbus)
-// mode "serial" = Scanner ต่อ COM port อ่านด้วย Web Serial ของเบราว์เซอร์ (ไม่ผ่าน Bridge, serialScanner.js)
-const scannerMode = (cfg) => cfg?.mode || "modbus";
-const isSerialMode = (cfg) => scannerMode(cfg) === "serial";
-const scannerReady = (cfg) => (isSerialMode(cfg) ? cfg?.usb_vendor_id != null || Boolean(cfg?.port_label) : Boolean(cfg?.modbus_host));
-const scannerAddrOf = (cfg) =>
-  !cfg ? ""
-    : isSerialMode(cfg) ? `COM ${serialPortLabel(cfg)} @${cfg.baud_rate || 9600}`
-      : scannerMode(cfg) === "tcp" ? `TCP ${cfg.modbus_host}:${cfg.tcp_port}`
-        : `Modbus ${cfg.modbus_host}:${cfg.modbus_port}`;
-// เครื่องสแกนต่อกับ PC หน้าไลน์ (network แยก) -> PC เครื่องนี้ต่อเอง ผ่านโปรแกรม MES Bridge
-// (tools/mes-bridge/start-mes-bridge.bat) เพราะเบราว์เซอร์ต่อ TCP / Modbus เองไม่ได้
-const BRIDGE_URL = "http://127.0.0.1:18080";
-const BRIDGE_MISSING = "ไม่พบโปรแกรม MES Bridge บนเครื่องนี้ — เปิด start-mes-bridge.bat ก่อน";
-
-const bridgeRead = async (path, body) => {
-  let res;
-  try {
-    res = await fetch(`${BRIDGE_URL}${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-  } catch {
-    throw new Error(BRIDGE_MISSING);
-  }
-  const data = await res.json().catch(() => ({}));
-  if (!data.success) throw new Error(data.message || `MES Bridge ตอบ HTTP ${res.status}`);
-  return data;
-};
-
-// ปิด connection เครื่องสแกนที่ Bridge ทันที (Keyence รับ client ได้จำกัด ถ้าไม่ปิดเครื่องอื่นต่อไม่ได้)
-// ใช้ keepalive ให้ส่งได้แม้กำลังปิดหน้า — ไม่สำเร็จก็ไม่เป็นไร Bridge ปิดเองเมื่อไม่มีใครใช้
-const bridgeDisconnect = (cfg) => {
-  if (isSerialMode(cfg)) return; // COM port เบราว์เซอร์เปิดเอง ไม่เกี่ยวกับ Bridge
-  const port = scannerMode(cfg) === "tcp" ? Number(cfg?.tcp_port) : Number(cfg?.modbus_port ?? 502);
-  const body = JSON.stringify(cfg?.modbus_host ? { host: cfg.modbus_host, port } : {});
-  try {
-    fetch(`${BRIDGE_URL}/disconnect`, { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true })
-      .catch(() => {});
-  } catch {
-    // Bridge ไม่ได้เปิดอยู่
-  }
-};
-
-const SOURCE_LABEL = { TCP: "จาก Keyence (TCP)", Modbus: "จาก Modbus", COM: "จาก Scanner (COM)", Scanner: "จาก Scanner" };
-const PASS_POPUP_MS = 300; // popup PASS หลังส่ง MES ผ่าน
-
-const EMPTY_MODBUS_FORM = {
-  mode: "tcp",
-  tcp_port: 9004,
-  modbus_host: "",
-  modbus_port: 502,
-  unit_id: 1,
-  register_type: "holding",
-  start_address: 0,
-  word_count: 20,
-  byte_order: "BE",
-  clear_after_read: true,
-  // Scanner COM port (mode "serial")
-  baud_rate: 9600,
-  data_bits: 8,
-  parity: "none",
-  stop_bits: 1,
-  terminator: "auto",
-  usb_vendor_id: null,
-  usb_product_id: null,
-  port_label: "",
-};
 
 export default function MesUpdate({ isDarkMode = false }) {
   const [mesAuth, setMesAuth] = useState(loadMesAuth);
@@ -1302,16 +1165,7 @@ export default function MesUpdate({ isDarkMode = false }) {
   const scannerAddr = scannerAddrOf(modbusCfg);
 
   // ---------- styles ----------
-  const card = isDarkMode ? "bg-[#1E293B] border-slate-700/60" : "bg-white border-gray-200";
-  const input = `px-3 py-2 rounded-xl border text-xs outline-none focus:border-blue-500 disabled:opacity-50 ${
-    isDarkMode ? "bg-slate-900 border-slate-700 text-slate-100" : "bg-white border-gray-300 text-gray-800"
-  }`;
-  const textMain = isDarkMode ? "text-slate-100" : "text-gray-800";
-  const label = "text-[11px] font-bold text-gray-400 block mb-1";
-  const btnPrimary = "px-4 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-40";
-  const btnGhost = `px-3 py-2 rounded-xl text-xs font-bold border disabled:opacity-40 ${
-    isDarkMode ? "border-slate-600 text-slate-300 hover:bg-slate-700" : "border-gray-300 text-gray-600 hover:bg-gray-100"
-  }`;
+  const { card, input, textMain, label, btnPrimary, btnGhost } = mesStyles(isDarkMode);
 
   const messageBar = message && (
     <div
@@ -1328,36 +1182,6 @@ export default function MesUpdate({ isDarkMode = false }) {
     </div>
   );
 
-  const resultBadge = (result) => (
-    <span
-      className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${
-        result === "FAIL" ? "border-rose-500 text-rose-500" : "border-emerald-500 text-emerald-500"
-      }`}
-    >
-      {result}
-    </span>
-  );
-
-  const statusPill = (rt) => {
-    if (!rt?.status) return <span className="text-[11px] text-gray-400">รอสแกน</span>;
-    const cls = {
-      ok: "bg-emerald-600 text-white",
-      skipped: "bg-slate-500 text-white",
-      sending: "bg-amber-500 text-white",
-      waiting: "bg-slate-400 text-white",
-      stopped: "bg-slate-400 text-white",
-      error: "bg-rose-600 text-white",
-    }[rt.status];
-    const txt = { ok: "สำเร็จ", skipped: "ซ้ำ", sending: "กำลังส่ง", waiting: "รอส่ง", stopped: "ไม่ได้ส่ง", error: "ผิดพลาด" }[
-      rt.status
-    ];
-    return (
-      <>
-        {rt.result && rt.status !== "waiting" && rt.status !== "stopped" && resultBadge(rt.result)}
-        <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${cls}`}>{txt}</span>
-      </>
-    );
-  };
 
   // ---------- render: settings ----------
   const renderSettings = () => {
