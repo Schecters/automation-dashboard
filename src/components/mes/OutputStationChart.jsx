@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useMemo } from "react";
 
 // 📈 กราฟจำนวนงานที่ยิงเข้าแต่ละ station ตามช่วงเวลา — 1 กราฟ / Line, 1 เส้น / station
 //  - ไม่รวมยอดข้าม station (ชิ้นเดียวกันยิงหลาย station เช่น MAIN_INS_ASSY แล้ว MAIN_NOISE = นับ 2 ที่)
-//  - ช่วงวันที่ < 7 วัน = รายชั่วโมง (ช่วงละ 1 ชม. เริ่มที่ HH:40 ตรงกับต้นกะ) / ยาวกว่านั้น = รายวันทำงาน
+//  - ช่วงวันที่ < 7 วัน = รายชั่วโมงนาฬิกา ตัดที่ต้นกะ (07:40-08:00, 08:00-09:00, ..., 19:00-19:40, 19:40-20:00, ...) / ยาวกว่านั้น = รายวันทำงาน
 //  - ย่อ / กางทีละ Line (คลิกหัวกราฟ) จำในเบราว์เซอร์ `mesOutputOpenLines` — ค่าเริ่มย่อทุก Line
 //  - ค่าบนกราฟ = OK + NG ที่ส่ง MES สำเร็จ (NG แสดงใน tooltip)
 
@@ -29,15 +29,22 @@ const buildBuckets = (applied, hourly) => {
   }
   const out = [];
   const now = bkkNow();
+  const keyOf = (ms) => new Date(ms).toISOString().replace("T", " ").slice(0, 16);
+  // ช่วงถัดไป: HH:40 → ชั่วโมงถัดไป / 07:00, 19:00 → :40 (ตัดที่ต้นกะ) / อื่น ๆ → +1 ชม.
+  const nextOf = (ms) => {
+    const k = keyOf(ms);
+    if (k.endsWith(":40")) return ms + 20 * 60000;
+    return ms + ((k.slice(11, 13) === "07" || k.slice(11, 13) === "19") ? 40 : 60) * 60000;
+  };
   let t = Date.parse(`${applied.from}T07:40:00Z`);
   const end = Date.parse(`${addDays(applied.to, 1)}T07:40:00Z`);
-  for (; t < end; t += 3600000) {
-    const key = new Date(t).toISOString().replace("T", " ").slice(0, 16);
+  for (; t < end; t = nextOf(t)) {
+    const key = keyOf(t);
     if (key > now) break; // ไม่วาดชั่วโมงที่ยังมาไม่ถึง
-    const hour = Number(key.slice(11, 13));
-    const shift = hour >= 7 && hour < 19 ? "day" : "night";
+    const hm = key.slice(11, 16);
+    const shift = hm >= "07:40" && hm < "19:40" ? "day" : "night";
     if (applied.shift && shift !== applied.shift) continue;
-    out.push({ key, label: key.slice(11, 16), date: key.slice(5, 10) });
+    out.push({ key, label: hm, date: key.slice(5, 10), end: keyOf(nextOf(t)).slice(11, 16) });
   }
   return out;
 };
@@ -175,7 +182,7 @@ function LineChart({ line, stations, buckets, values, colorOf, isDarkMode, hourl
           <div className={`pointer-events-none absolute top-2 z-10 min-w-[180px] rounded-xl border px-3 py-2 text-xs shadow-lg ${isDarkMode ? "bg-slate-900 border-slate-700 text-slate-100" : "bg-white border-gray-200 text-gray-800"}`}
             style={{ left: `${(tipLeft / width) * 100}%`, transform: x(hover) > width * 0.6 ? "translateX(-100%)" : "none" }}>
             <div className="font-bold mb-1">
-              {hourly ? `${buckets[hover].date} ${buckets[hover].label}-${String((Number(buckets[hover].label.slice(0, 2)) + 1) % 24).padStart(2, "0")}:40` : buckets[hover].key}
+              {hourly ? `${buckets[hover].date} ${buckets[hover].label}-${buckets[hover].end}` : buckets[hover].key}
             </div>
             {hoverRows.map(({ s, v }) => (
               <div key={s} className="flex items-center gap-2 py-0.5">

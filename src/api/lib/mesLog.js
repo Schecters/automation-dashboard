@@ -139,21 +139,16 @@ export const workShiftOf = (bkkTime) => {
   return { date: minutes < DAY_START_MIN ? addDays(date, -1) : date, shift: 'night' };
 };
 export const OUTPUT_MAX_DAYS = 93;
-// กราฟรายชั่วโมง: ช่วงละ 1 ชม. เริ่มที่ HH:40 (ตรงกับต้นกะ 07:40 / 19:40) → "YYYY-MM-DD HH:40" ของเวลาเริ่มช่วง
+// กราฟรายชั่วโมง: ตามชั่วโมงนาฬิกา (HH:00-HH+1:00) แต่ตัดที่ต้นกะ 07:40 / 19:40
+//   → 07:00-07:40 (ท้ายกะดึก), 07:40-08:00, 08:00-09:00, ..., 19:00-19:40, 19:40-20:00, 20:00-21:00, ...
+//   key = "YYYY-MM-DD HH:MM" ของเวลาเริ่มช่วง (MM = 00 หรือ 40) — หน้าเว็บมีตัวเดียวกันใน MesOutputContent.jsx
 // ช่วงวันที่เลือกยาวเกินนี้ = ไม่ส่งรายชั่วโมง (หน้าเว็บใช้รายวันแทน)
 export const OUTPUT_HOURLY_MAX_DAYS = 7;
 export const hourBucketOf = (bkkTime) => {
   const t = String(bkkTime);
-  let date = t.slice(0, 10);
-  let hour = Number(t.slice(11, 13));
-  if (Number(t.slice(14, 16)) < 40) {
-    hour -= 1;
-    if (hour < 0) {
-      hour = 23;
-      date = addDays(date, -1);
-    }
-  }
-  return `${date} ${String(hour).padStart(2, '0')}:40`;
+  const hh = t.slice(11, 13);
+  const split = (hh === '07' || hh === '19') && Number(t.slice(14, 16)) >= 40;
+  return `${t.slice(0, 10)} ${hh}:${split ? '40' : '00'}`;
 };
 
 // from / to = วันทำงาน YYYY-MM-DD (รวมทั้งสองวัน) / line, shift (day | night) = กรองเพิ่ม (ว่าง = ทั้งหมด)
