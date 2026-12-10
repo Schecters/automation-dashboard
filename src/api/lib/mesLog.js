@@ -139,6 +139,22 @@ export const workShiftOf = (bkkTime) => {
   return { date: minutes < DAY_START_MIN ? addDays(date, -1) : date, shift: 'night' };
 };
 export const OUTPUT_MAX_DAYS = 93;
+// กราฟรายชั่วโมง: ช่วงละ 1 ชม. เริ่มที่ HH:40 (ตรงกับต้นกะ 07:40 / 19:40) → "YYYY-MM-DD HH:40" ของเวลาเริ่มช่วง
+// ช่วงวันที่เลือกยาวเกินนี้ = ไม่ส่งรายชั่วโมง (หน้าเว็บใช้รายวันแทน)
+export const OUTPUT_HOURLY_MAX_DAYS = 7;
+export const hourBucketOf = (bkkTime) => {
+  const t = String(bkkTime);
+  let date = t.slice(0, 10);
+  let hour = Number(t.slice(11, 13));
+  if (Number(t.slice(14, 16)) < 40) {
+    hour -= 1;
+    if (hour < 0) {
+      hour = 23;
+      date = addDays(date, -1);
+    }
+  }
+  return `${date} ${String(hour).padStart(2, '0')}:40`;
+};
 
 // from / to = วันทำงาน YYYY-MM-DD (รวมทั้งสองวัน) / line, shift (day | night) = กรองเพิ่ม (ว่าง = ทั้งหมด)
 // นับเฉพาะที่ส่ง MES สำเร็จ: OK = PASS / INPUT, NG = FAIL (แบบเดียวกับกล่อง OK / NG หน้า /MES)
@@ -147,6 +163,8 @@ export const readOutputSummary = async ({ from, to, line = '', shift = '' }) => 
   const lines = new Map(); // line -> { line, ok, ng, stations: Map }
   const days = new Map(); // date|shift|line|station
   const models = new Map(); // line|station|model|mo (แยก station: ชิ้นเดียวกันผ่านหลาย station ห้ามรวมกัน)
+  const hours = new Map(); // bucket|line|station (กราฟ — แยก station เสมอ)
+  const hourly = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000 < OUTPUT_HOURLY_MAX_DAYS;
   const bump = (obj, field) => {
     obj[field] += 1;
     return obj;
@@ -185,6 +203,13 @@ export const readOutputSummary = async ({ from, to, line = '', shift = '' }) => 
       const mk = `${row.line}|${row.station}|${row.model}|${row.mo}`;
       if (!models.has(mk)) models.set(mk, { line: row.line, station: row.station, model: row.model, mo: row.mo, ok: 0, ng: 0 });
       bump(models.get(mk), field);
+
+      if (hourly) {
+        const bucket = hourBucketOf(row.time);
+        const hk = `${bucket}|${row.line}|${row.station}`;
+        if (!hours.has(hk)) hours.set(hk, { bucket, line: row.line, station: row.station, ok: 0, ng: 0 });
+        bump(hours.get(hk), field);
+      }
     }
   }
   const byName = (k) => (a, b) => String(a[k]).localeCompare(String(b[k]));
@@ -199,6 +224,8 @@ export const readOutputSummary = async ({ from, to, line = '', shift = '' }) => 
     models: [...models.values()].sort(
       (a, b) => a.line.localeCompare(b.line) || a.station.localeCompare(b.station) || b.ok + b.ng - (a.ok + a.ng)
     ),
+    hourly,
+    hours: [...hours.values()].sort((a, b) => a.bucket.localeCompare(b.bucket)),
   };
 };
 

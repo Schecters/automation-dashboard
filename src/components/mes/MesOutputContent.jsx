@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { socket } from "../../socket";
+import OutputStationChart from "./OutputStationChart";
 
 // 📊 MES Output — ยอด OK / NG ที่ส่งจากหน้า /MES แยก Line / Station (แท็บใน Home)
 //  - ยอดตั้งต้น: GET /api/mes/output-summary (นับจากไฟล์ CSV ของ service MES, เฉพาะที่ส่ง MES สำเร็จ)
@@ -27,7 +28,9 @@ const workShiftOf = (d = new Date()) => {
 };
 const todayWork = () => workShiftOf().date;
 const SHIFT_LABEL = { day: "เช้า", night: "ดึก" };
-const EMPTY = { total: { ok: 0, ng: 0 }, lines: [], days: [], models: [] };
+const EMPTY = { total: { ok: 0, ng: 0 }, lines: [], days: [], models: [], hourly: false, hours: [] };
+// ช่วงชั่วโมงของกราฟ (เริ่มที่ HH:40) — เหมือน hourBucketOf ใน src/api/lib/mesLog.js
+const hourBucketOf = (d) => bkk(new Date(d.getTime() - 40 * 60000)).slice(0, 13).replace("T", " ") + ":40";
 
 const pct = (ok, ng) => (ok + ng > 0 ? `${((ok / (ok + ng)) * 100).toFixed(1)}%` : "-");
 const fmt = (n) => Number(n || 0).toLocaleString("en-US");
@@ -63,14 +66,24 @@ const applyEvent = (data, ev, ws) => {
     ? data.models.map((m) => (modelKey(m) === evModel ? inc(m) : m))
     : [...data.models, inc({ line: ev.line, station: ev.station, model: ev.model || "", mo: ev.mo || "", ok: 0, ng: 0 })];
 
-  return { total: inc(data.total), lines, days, models };
+  let hours = data.hours || [];
+  if (data.hourly) {
+    const bucket = hourBucketOf(new Date(ev.at));
+    const hk = (h) => `${h.bucket}|${h.line}|${h.station}`;
+    const evHour = `${bucket}|${ev.line}|${ev.station}`;
+    hours = hours.some((h) => hk(h) === evHour)
+      ? hours.map((h) => (hk(h) === evHour ? inc(h) : h))
+      : [...hours, inc({ bucket, line: ev.line, station: ev.station, ok: 0, ng: 0 })];
+  }
+
+  return { ...data, total: inc(data.total), lines, days, models, hours };
 };
 
 export default function MesOutputContent({ isDarkMode = false }) {
   const [filters, setFilters] = useState(() => ({ from: todayWork(), to: todayWork(), line: "", shift: "" }));
   const [applied, setApplied] = useState(filters); // ตัวกรองของข้อมูลที่แสดงอยู่ (ใช้กรอง event real time)
   const [data, setData] = useState(EMPTY);
-  const [view, setView] = useState("station"); // station | day | model
+  const [view, setView] = useState("chart"); // chart | station | day | model
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [live, setLive] = useState(socket.connected);
@@ -154,7 +167,10 @@ export default function MesOutputContent({ isDarkMode = false }) {
     const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
     let head;
     let body;
-    if (view === "day") {
+    if (view === "chart" && data.hourly) {
+      head = ["ชั่วโมงเริ่ม", "Line", "Station", "OK", "NG", "รวม"];
+      body = data.hours.map((h) => [h.bucket, h.line, h.station, h.ok, h.ng, h.ok + h.ng]);
+    } else if (view === "day" || view === "chart") {
       head = ["วันที่", "กะ", "Line", "Station", "OK", "NG", "รวม", "Yield"];
       body = data.days.map((d) => [d.date, SHIFT_LABEL[d.shift], d.line, d.station, d.ok, d.ng, d.ok + d.ng, pct(d.ok, d.ng)]);
     } else if (view === "model") {
@@ -247,7 +263,7 @@ export default function MesOutputContent({ isDarkMode = false }) {
 
       <div className={`rounded-2xl border ${card}`}>
         <div className={`flex gap-1 p-2 border-b ${rowBorder}`}>
-          {[["station", "แยก Line / Station"], ["day", "แยกวัน / กะ"], ["model", "แยก Model / WO"]].map(([k, t]) => (
+          {[["chart", "กราฟราย Line"], ["station", "แยก Line / Station"], ["day", "แยกวัน / กะ"], ["model", "แยก Model / WO"]].map(([k, t]) => (
             <button key={k} type="button" onClick={() => setView(k)}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold ${view === k ? "bg-blue-600 text-white" : isDarkMode ? "text-slate-400 hover:bg-slate-700/40" : "text-gray-500 hover:bg-gray-100"}`}>
               {t}
@@ -258,6 +274,8 @@ export default function MesOutputContent({ isDarkMode = false }) {
         <div className="overflow-x-auto">
           {data.lines.length === 0 ? (
             <div className="py-10 text-center text-sm text-gray-400">{loading ? "กำลังโหลด..." : "ยังไม่มีงานที่ส่งจาก /MES ในช่วงนี้"}</div>
+          ) : view === "chart" ? (
+            <OutputStationChart data={data} applied={applied} isDarkMode={isDarkMode} />
           ) : view === "station" ? (
             <table className="w-full">
               <thead>

@@ -188,6 +188,8 @@ git push
     testData `[SN/FAIL];[รหัสอาการ/อาการ];[รหัสพนักงาน]` (`buildDefectTestData`) + บันทึก `defect_logs` (หน้าเว็บส่ง `fail_via_input: true`)
   - **MES Output** (แท็บใน Home, `src/components/mes/MesOutputContent.jsx`): ยอด OK / NG ของทุกเครื่อง แยก Line / Station / วัน-กะ / Model
     `GET /api/mes/output-summary?from=&to=&line=&shift=` (`readOutputSummary` ใน `mesLog.js`, นับจาก CSV เดียวกัน, ไม่เกิน 93 วัน)
+    แท็บ **กราฟราย Line** (`OutputStationChart.jsx`, SVG เขียนเอง ไม่มี library กราฟ): 1 กราฟ / Line, 1 เส้น / station (ไม่รวมยอดข้าม station — ชิ้นเดียวกันยิงหลาย station)
+    ช่วงวันที่ < 7 วัน = รายชั่วโมง (`hours`, ช่วงเริ่ม HH:40 ตรงต้นกะ, `hourBucketOf`) / ยาวกว่านั้น = รายวันจาก `days`
     real time: update-route ส่ง socket `mes_updated` `{ success, result, at, line, group, station, model, mo, terminal }` หน้านี้บวกยอดทันที
   - **Defect Code / Defect History** (แท็บใน Home): `src/api/routes/defects.js` อยู่ใน service data (5000) ตาราง `automation_lines.defect_codes`
     (station_name = ชื่อ Station ของ MES, defect_code, description, is_active) และ `automation_lines.defect_logs` / แก้อาการได้: admin, me, q
