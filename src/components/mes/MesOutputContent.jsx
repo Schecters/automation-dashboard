@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { socket } from "../../socket";
 import OutputStationChart from "./OutputStationChart";
+import { workBucketOf } from "../../shared/mesWorkTime";
 
 // 📊 MES Output — ยอด OK / NG ที่ส่งจากหน้า /MES แยก Line / Station (แท็บใน Home)
 //  - ยอดตั้งต้น: GET /api/mes/output-summary (นับจากไฟล์ CSV ของ service MES, เฉพาะที่ส่ง MES สำเร็จ)
@@ -29,13 +30,8 @@ const workShiftOf = (d = new Date()) => {
 const todayWork = () => workShiftOf().date;
 const SHIFT_LABEL = { day: "เช้า", night: "ดึก" };
 const EMPTY = { total: { ok: 0, ng: 0 }, lines: [], days: [], models: [], hourly: false, hours: [] };
-// ช่วงชั่วโมงของกราฟ (ชั่วโมงนาฬิกา ตัดที่ 07:40 / 19:40) — เหมือน hourBucketOf ใน src/api/lib/mesLog.js
-const hourBucketOf = (d) => {
-  const t = bkk(d);
-  const hh = t.slice(11, 13);
-  const split = (hh === "07" || hh === "19") && Number(t.slice(14, 16)) >= 40;
-  return `${t.slice(0, 10)} ${hh}:${split ? "40" : "00"}`;
-};
+// ช่วงของกราฟ (ชั่วโมงนาฬิกา ตัดที่ต้นกะ + ช่วงพัก) — ตัวเดียวกับ API
+const hourBucketOf = (d) => workBucketOf(bkk(d).replace("T", " "));
 
 const pct = (ok, ng) => (ok + ng > 0 ? `${((ok / (ok + ng)) * 100).toFixed(1)}%` : "-");
 const fmt = (n) => Number(n || 0).toLocaleString("en-US");

@@ -189,7 +189,7 @@ git push
   - **MES Output** (แท็บใน Home, `src/components/mes/MesOutputContent.jsx`): ยอด OK / NG ของทุกเครื่อง แยก Line / Station / วัน-กะ / Model
     `GET /api/mes/output-summary?from=&to=&line=&shift=` (`readOutputSummary` ใน `mesLog.js`, นับจาก CSV เดียวกัน, ไม่เกิน 93 วัน)
     แท็บ **กราฟราย Line** (`OutputStationChart.jsx`, SVG เขียนเอง ไม่มี library กราฟ): 1 กราฟ / Line, 1 เส้น / station (ไม่รวมยอดข้าม station — ชิ้นเดียวกันยิงหลาย station)
-    ช่วงวันที่ < 7 วัน = รายชั่วโมง (`hours`, ชั่วโมงนาฬิกาแต่ตัดที่ต้นกะ: 07:40-08:00, 08:00-09:00 … 19:00-19:40, 19:40-20:00 …, `hourBucketOf` มีทั้งใน `mesLog.js` และ `MesOutputContent.jsx`) / ยาวกว่านั้น = รายวันจาก `days`
+    ช่วงวันที่ < 7 วัน = รายชั่วโมง (`hours`, ชั่วโมงนาฬิกาแต่ตัดที่ต้นกะ + ช่วงพัก 11:00-11:40 / 16:40-17:10 / 23:00-23:40 / 04:40-05:10 — ตั้งที่ `src/shared/mesWorkTime.js` ที่เดียว ใช้ทั้ง API และหน้าเว็บ, ช่วงพักแรเงาบนกราฟ) / ยาวกว่านั้น = รายวันจาก `days`
     real time: update-route ส่ง socket `mes_updated` `{ success, result, at, line, group, station, model, mo, terminal }` หน้านี้บวกยอดทันที
   - **Defect Code / Defect History** (แท็บใน Home): `src/api/routes/defects.js` อยู่ใน service data (5000) ตาราง `automation_lines.defect_codes`
     (station_name = ชื่อ Station ของ MES, defect_code, description, is_active) และ `automation_lines.defect_logs` / แก้อาการได้: admin, me, q

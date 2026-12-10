@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef, useMemo } from "react";
+import { listWorkBuckets } from "../../shared/mesWorkTime";
 
 // 📈 กราฟจำนวนงานที่ยิงเข้าแต่ละ station ตามช่วงเวลา — 1 กราฟ / Line, 1 เส้น / station
 //  - ไม่รวมยอดข้าม station (ชิ้นเดียวกันยิงหลาย station เช่น MAIN_INS_ASSY แล้ว MAIN_NOISE = นับ 2 ที่)
-//  - ช่วงวันที่ < 7 วัน = รายชั่วโมงนาฬิกา ตัดที่ต้นกะ (07:40-08:00, 08:00-09:00, ..., 19:00-19:40, 19:40-20:00, ...) / ยาวกว่านั้น = รายวันทำงาน
+//  - ช่วงวันที่ < 7 วัน = รายชั่วโมงนาฬิกา ตัดที่ต้นกะ + ช่วงพัก (src/shared/mesWorkTime.js) ช่วงพักแรเงาสีเทา / ยาวกว่านั้น = รายวันทำงาน
 //  - ย่อ / กางทีละ Line (คลิกหัวกราฟ) จำในเบราว์เซอร์ `mesOutputOpenLines` — ค่าเริ่มย่อทุก Line
 //  - ค่าบนกราฟ = OK + NG ที่ส่ง MES สำเร็จ (NG แสดงใน tooltip)
 
@@ -29,22 +30,10 @@ const buildBuckets = (applied, hourly) => {
   }
   const out = [];
   const now = bkkNow();
-  const keyOf = (ms) => new Date(ms).toISOString().replace("T", " ").slice(0, 16);
-  // ช่วงถัดไป: HH:40 → ชั่วโมงถัดไป / 07:00, 19:00 → :40 (ตัดที่ต้นกะ) / อื่น ๆ → +1 ชม.
-  const nextOf = (ms) => {
-    const k = keyOf(ms);
-    if (k.endsWith(":40")) return ms + 20 * 60000;
-    return ms + ((k.slice(11, 13) === "07" || k.slice(11, 13) === "19") ? 40 : 60) * 60000;
-  };
-  let t = Date.parse(`${applied.from}T07:40:00Z`);
-  const end = Date.parse(`${addDays(applied.to, 1)}T07:40:00Z`);
-  for (; t < end; t = nextOf(t)) {
-    const key = keyOf(t);
-    if (key > now) break; // ไม่วาดชั่วโมงที่ยังมาไม่ถึง
-    const hm = key.slice(11, 16);
-    const shift = hm >= "07:40" && hm < "19:40" ? "day" : "night";
-    if (applied.shift && shift !== applied.shift) continue;
-    out.push({ key, label: hm, date: key.slice(5, 10), end: keyOf(nextOf(t)).slice(11, 16) });
+  for (const b of listWorkBuckets(applied.from, applied.to)) {
+    if (b.key > now) break; // ไม่วาดช่วงที่ยังมาไม่ถึง
+    if (applied.shift && b.shift !== applied.shift) continue;
+    out.push({ key: b.key, label: b.start, date: b.date.slice(5), end: b.end, brk: b.brk });
   }
   return out;
 };
@@ -72,8 +61,8 @@ function LineChart({ line, stations, buckets, values, colorOf, isDarkMode, hourl
   }, [open]); // ตอนย่อไม่มีกราฟ — กางแล้วค่อยวัดความกว้าง
 
   const ink = isDarkMode
-    ? { grid: "#303030", axis: "#474747", text: "#9c9c9c", main: "#efefef", surface: "#1E293B" }
-    : { grid: "#e7e7e7", axis: "#c2c2c2", text: "#666666", main: "#191919", surface: "#ffffff" };
+    ? { grid: "#303030", axis: "#474747", text: "#9c9c9c", main: "#efefef", surface: "#1E293B", brk: "rgba(148,163,184,0.12)" }
+    : { grid: "#e7e7e7", axis: "#c2c2c2", text: "#666666", main: "#191919", surface: "#ffffff", brk: "rgba(100,116,139,0.10)" };
 
   const shown = stations.filter((s) => !hidden.has(s));
   const plotW = width - PAD.left - PAD.right;
@@ -150,6 +139,19 @@ function LineChart({ line, stations, buckets, values, colorOf, isDarkMode, hourl
               <text x={PAD.left - 6} y={y(t) + 4} textAnchor="end" fontSize="11" fill={ink.text} style={{ fontVariantNumeric: "tabular-nums" }}>{fmt(t)}</text>
             </g>
           ))}
+          {/* ช่วงพัก: แถบเทา (ครึ่งทางถึงจุดข้าง ๆ) */}
+          {buckets.map((b, i) => {
+            if (!b.brk) return null;
+            const half = n <= 1 ? plotW / 2 : plotW / (n - 1) / 2;
+            const left = Math.max(PAD.left, x(i) - half);
+            const right = Math.min(width - PAD.right, x(i) + half);
+            return (
+              <g key={`brk-${b.key}`}>
+                <rect x={left} y={PAD.top} width={right - left} height={plotH} fill={ink.brk} />
+                <text x={x(i)} y={PAD.top + 11} textAnchor="middle" fontSize="10" fill={ink.text}>พัก</text>
+              </g>
+            );
+          })}
           {buckets.map((b, i) =>
             i % step === 0 ? (
               <g key={b.key}>
@@ -182,7 +184,7 @@ function LineChart({ line, stations, buckets, values, colorOf, isDarkMode, hourl
           <div className={`pointer-events-none absolute top-2 z-10 min-w-[180px] rounded-xl border px-3 py-2 text-xs shadow-lg ${isDarkMode ? "bg-slate-900 border-slate-700 text-slate-100" : "bg-white border-gray-200 text-gray-800"}`}
             style={{ left: `${(tipLeft / width) * 100}%`, transform: x(hover) > width * 0.6 ? "translateX(-100%)" : "none" }}>
             <div className="font-bold mb-1">
-              {hourly ? `${buckets[hover].date} ${buckets[hover].label}-${buckets[hover].end}` : buckets[hover].key}
+              {hourly ? `${buckets[hover].date} ${buckets[hover].label}-${buckets[hover].end}${buckets[hover].brk ? ` (${buckets[hover].brk.name})` : ""}` : buckets[hover].key}
             </div>
             {hoverRows.map(({ s, v }) => (
               <div key={s} className="flex items-center gap-2 py-0.5">
