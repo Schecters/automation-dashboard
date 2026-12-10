@@ -3,6 +3,7 @@ import { useState, useEffect, useRef, useMemo } from "react";
 // 📈 กราฟจำนวนงานที่ยิงเข้าแต่ละ station ตามช่วงเวลา — 1 กราฟ / Line, 1 เส้น / station
 //  - ไม่รวมยอดข้าม station (ชิ้นเดียวกันยิงหลาย station เช่น MAIN_INS_ASSY แล้ว MAIN_NOISE = นับ 2 ที่)
 //  - ช่วงวันที่ < 7 วัน = รายชั่วโมง (ช่วงละ 1 ชม. เริ่มที่ HH:40 ตรงกับต้นกะ) / ยาวกว่านั้น = รายวันทำงาน
+//  - ย่อ / กางทีละ Line (คลิกหัวกราฟ) จำในเบราว์เซอร์ `mesOutputOpenLines` — ค่าเริ่มย่อทุก Line
 //  - ค่าบนกราฟ = OK + NG ที่ส่ง MES สำเร็จ (NG แสดงใน tooltip)
 
 // ชุดสีหมวดหมู่ 8 สี เรียงลำดับตายตัว (ผ่านการตรวจ CVD) — สีตามชื่อ station ไม่ใช่ตามอันดับยอด
@@ -11,6 +12,7 @@ const SERIES = {
   dark: ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"],
 };
 const MAX_SERIES = 8;
+const OPEN_KEY = "mesOutputOpenLines"; // Line ที่กางไว้ (จำในเบราว์เซอร์)
 const H = 240;
 const PAD = { top: 14, right: 16, bottom: 34, left: 44 };
 
@@ -48,7 +50,7 @@ const niceStep = (v) => {
   return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p;
 };
 
-function LineChart({ line, stations, buckets, values, colorOf, isDarkMode, hourly }) {
+function LineChart({ line, stations, buckets, values, colorOf, isDarkMode, hourly, open, onToggle }) {
   const wrapRef = useRef(null);
   const [width, setWidth] = useState(800);
   const [hover, setHover] = useState(null); // index ของช่วงเวลา
@@ -60,7 +62,7 @@ function LineChart({ line, stations, buckets, values, colorOf, isDarkMode, hourl
     const ro = new ResizeObserver(([e]) => setWidth(Math.max(320, Math.floor(e.contentRect.width))));
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [open]); // ตอนย่อไม่มีกราฟ — กางแล้วค่อยวัดความกว้าง
 
   const ink = isDarkMode
     ? { grid: "#303030", axis: "#474747", text: "#9c9c9c", main: "#efefef", surface: "#1E293B" }
@@ -102,12 +104,18 @@ function LineChart({ line, stations, buckets, values, colorOf, isDarkMode, hourl
 
   return (
     <div className={`rounded-2xl border p-4 ${isDarkMode ? "bg-[#1E293B] border-slate-700/60" : "bg-white border-gray-200"}`}>
-      <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
+      <button type="button" onClick={onToggle} aria-expanded={open}
+        className={`w-full flex items-center gap-2 text-left ${open ? "mb-2" : "mb-1.5"}`}>
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" className={`shrink-0 text-gray-400 transition-transform ${open ? "rotate-90" : ""}`}>
+          <path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
         <h3 className={`text-base font-bold ${isDarkMode ? "text-slate-100" : "text-gray-800"}`}>
           Line {line}
-          <span className="ml-2 text-xs font-normal text-gray-400">จำนวนที่ยิงเข้าแต่ละ station ({hourly ? "ต่อชั่วโมง" : "ต่อวัน"})</span>
+          <span className="ml-2 text-xs font-normal text-gray-400">
+            {open ? `จำนวนที่ยิงเข้าแต่ละ station (${hourly ? "ต่อชั่วโมง" : "ต่อวัน"})` : "คลิกเพื่อดูกราฟ"}
+          </span>
         </h3>
-      </div>
+      </button>
 
       {/* legend: คลิกเพื่อซ่อน / แสดง station */}
       <div className="flex flex-wrap gap-1.5 mb-2">
@@ -125,6 +133,7 @@ function LineChart({ line, stations, buckets, values, colorOf, isDarkMode, hourl
         })}
       </div>
 
+      {open && (
       <div ref={wrapRef} className="relative">
         <svg width="100%" viewBox={`0 0 ${width} ${H}`} role="img" aria-label={`กราฟจำนวนงานแต่ละ station ของ Line ${line}`}
           onMouseMove={onMove} onMouseLeave={() => setHover(null)} style={{ display: "block" }}>
@@ -179,6 +188,7 @@ function LineChart({ line, stations, buckets, values, colorOf, isDarkMode, hourl
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }
@@ -204,9 +214,36 @@ export default function OutputStationChart({ data, applied, isDarkMode = false }
 
   const palette = isDarkMode ? SERIES.dark : SERIES.light;
 
+  const [openLines, setOpenLines] = useState(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem(OPEN_KEY) || "[]"));
+    } catch {
+      return new Set();
+    }
+  });
+  const saveOpen = (next) => {
+    setOpenLines(next);
+    try {
+      localStorage.setItem(OPEN_KEY, JSON.stringify([...next]));
+    } catch {
+      // ไม่จำก็ไม่เป็นไร
+    }
+  };
+  const toggleLine = (line) => {
+    const next = new Set(openLines);
+    if (next.has(line)) next.delete(line);
+    else next.add(line);
+    saveOpen(next);
+  };
+  const btn = `px-3 py-1.5 rounded-lg text-xs font-bold border ${isDarkMode ? "border-slate-600 text-slate-300" : "border-gray-300 text-gray-600"}`;
+
   if (!data.lines.length) return null;
   return (
     <div className="space-y-3 p-3">
+      <div className="flex gap-2">
+        <button type="button" className={btn} onClick={() => saveOpen(new Set(data.lines.map((l) => l.line)))}>กางทั้งหมด</button>
+        <button type="button" className={btn} onClick={() => saveOpen(new Set())}>ย่อทั้งหมด</button>
+      </div>
       {data.lines.map((l) => {
         const stations = l.stations.map((s) => s.station); // เรียงตามชื่อ — สีคงที่ตามลำดับนี้
         const colorOf = (s) => {
@@ -215,7 +252,8 @@ export default function OutputStationChart({ data, applied, isDarkMode = false }
         };
         return (
           <LineChart key={l.line} line={l.line} stations={stations} buckets={buckets} values={byLine.get(l.line) || new Map()}
-            colorOf={colorOf} isDarkMode={isDarkMode} hourly={hourly} />
+            colorOf={colorOf} isDarkMode={isDarkMode} hourly={hourly}
+            open={openLines.has(l.line)} onToggle={() => toggleLine(l.line)} />
         );
       })}
       {data.lines.some((l) => l.stations.length > MAX_SERIES) && (
