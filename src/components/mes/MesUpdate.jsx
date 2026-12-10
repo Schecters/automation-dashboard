@@ -7,7 +7,7 @@ import {
 import { normalizeConfig, changedStationIds, MAX_DELAY_SEC } from "../../shared/mesTerminalConfig";
 import {
   API_URL, MES_AUTH_KEY, MES_LOCKED_KEY, MES_TERMINAL_KEY, MES_STATIONS_KEY, MES_MODBUS_KEY, MES_QUAL_KEY, MES_WO_KEY,
-  WO_PROGRESS_POLL_MS, qualKey, MES_SEND_KEY, MES_SYNC_KEY, TERMINAL_REPORT_MS, MES_ACKED_KEY, loadSendOptions, wait,
+  qualKey, MES_SEND_KEY, MES_SYNC_KEY, TERMINAL_REPORT_MS, loadSendOptions, wait,
   POLL_INTERVAL_MS, STAFF_ROLES, PASS_POPUP_MS, loadJson, saveJson, loadMesAuth, loadDashboardStaff, formatTime,
   EMPTY_STATION_FORM, isInputMode,
 } from "./update/storage";
@@ -15,6 +15,12 @@ import {
   scannerMode, isSerialMode, scannerReady, scannerAddrOf, bridgeRead, bridgeDisconnect, SOURCE_LABEL, EMPTY_MODBUS_FORM,
 } from "./update/scanner";
 import { mesStyles, resultBadge, statusPill } from "./update/styles";
+import useAutoReload from "./update/useAutoReload";
+import useAnnouncements from "./update/useAnnouncements";
+import AnnouncementPopup from "./update/AnnouncementPopup";
+import useWoProgress from "./update/useWoProgress";
+import WoPanel from "./update/WoPanel";
+import DefectPopup from "./update/DefectPopup";
 
 // 🏭 MES Update (เปิดที่ https://<server>:5173/MES)
 //  - operator login ด้วยรหัสพนักงาน → เลือก WO ครั้งเดียว (ใช้กับทุก station) → Lock station ที่จะใช้
@@ -53,7 +59,6 @@ export default function MesUpdate({ isDarkMode = false }) {
   const woLine = stationLines.includes(woLineSel) ? woLineSel : stationLines[0] || "";
   // WO ที่จำไว้ใช้ได้เฉพาะเมื่อเป็นของ Line ที่เลือกอยู่ (WO ของ Line เดิมไม่ค้างมาส่งกับ Line ใหม่)
   const wo = savedWo?.mo && (!savedWo.line || !woLine || savedWo.line === woLine) ? savedWo : null;
-  const [woProgress, setWoProgress] = useState(null); // { data, error, loading, at }
   const [locked, setLocked] = useState(() => new Set(loadJson(MES_LOCKED_KEY, [])));
   const [runtime, setRuntime] = useState({}); // stationId -> { sn, result, status, text }
   // popup งานเสีย { stationId, station, label, sn, source, codes, loading, error, defectId }
@@ -148,6 +153,10 @@ export default function MesUpdate({ isDarkMode = false }) {
     [logoutOperator]
   );
 
+  // Progress ของ WO จาก WMS (โหลดทันทีที่เลือก WO แล้วโหลดใหม่ทุก 30 วินาที)
+  const woMo = wo?.mo || "";
+  const { woProgress, setWoProgress, fetchWoProgress } = useWoProgress({ canRead, woMo, readHeaders, handleOperator401, mesAuthRef, woRef });
+
   // ---------- station ในเครื่อง ----------
   const setStations = useCallback((updater) => {
     setStationsState((prev) => {
@@ -176,8 +185,8 @@ export default function MesUpdate({ isDarkMode = false }) {
     [showSettings, mesAuth, wo?.mo, wo?.line, wo?.model, stations, locked, modbusStatus]
   );
   const terminalStatusJson = JSON.stringify(terminalStatus);
-  const [announcements, setAnnouncements] = useState([]); // ประกาศที่ server บอกว่าเครื่องนี้ยังไม่รับทราบ
-  const [ackedAnnouncements, setAckedAnnouncements] = useState(() => loadJson(MES_ACKED_KEY, []));
+  // ประกาศจากหน้า Home (รายการมาจากการซิงก์ด้านล่าง) — popup จนกว่าจะกดรับทราบ / ปิดเองตามเวลา
+  const { setAnnouncements, currentAnnouncement, announcementQueue, left: announcementLeft, ackAnnouncement } = useAnnouncements();
   const terminalConfigRef = useRef(terminalConfig);
   const terminalStatusRef = useRef(terminalStatus);
   const syncRef = useRef(loadJson(MES_SYNC_KEY, null) || { rev: 0, json: "" });
@@ -250,7 +259,7 @@ export default function MesUpdate({ isDarkMode = false }) {
         }`,
       });
     },
-    [setStations]
+    [setStations, setWoProgress]
   );
 
   const syncTerminal = useCallback(async () => {
@@ -295,7 +304,7 @@ export default function MesUpdate({ isDarkMode = false }) {
     } finally {
       syncBusyRef.current = false;
     }
-  }, [applyRemoteConfig]);
+  }, [applyRemoteConfig, setAnnouncements]);
 
   // ค่าตั้ง / สถานะเปลี่ยน → รายงานหลังนิ่ง 1.5 วิ / ทุก 60 วิ
   useEffect(() => {
@@ -323,123 +332,8 @@ export default function MesUpdate({ isDarkMode = false }) {
     };
   }, [syncTerminal]);
 
-  // ---------- เว็บรุ่นใหม่ (server กด Restart หน้าเว็บ = build ใหม่) → รีเฟรชเอง ----------
-  //  เทียบ /version.json กับรหัส build ที่ฝังในหน้านี้ ทุก 20 วิ + ตอน socket ต่อใหม่ / กลับมาที่แท็บ
-  //  รอให้ว่างก่อน: ไม่ได้ส่งงานอยู่, ไม่ได้เปิด popup งานเสีย, ไม่ได้เปิดหน้าตั้งค่า (กันค่าที่กรอกค้างหาย)
-  //  Lock / operator / WO เก็บใน localStorage อยู่แล้ว รีเฟรชแล้วทำงานต่อได้ทันที
-  const uiBusyRef = useRef(false);
-  useEffect(() => {
-    uiBusyRef.current = showSettings || Boolean(defectPopup);
-  }, [showSettings, defectPopup]);
-  useEffect(() => {
-    const mine = import.meta.env.VITE_BUILD_ID;
-    if (import.meta.env.DEV || !mine) return undefined;
-    let newBuild = false;
-    let retry = null;
-    let stopped = false;
-    const check = async () => {
-      if (stopped) return;
-      if (!newBuild) {
-        try {
-          const res = await fetch(`/version.json?t=${Date.now()}`, { cache: "no-store" });
-          if (!res.ok) return; // หน้าเว็บกำลังสลับ build (~2 วิ) — รอบหน้าค่อยดู
-          const build = (await res.json())?.build;
-          if (build && build !== mine) newBuild = true;
-        } catch {
-          return;
-        }
-      }
-      if (!newBuild || stopped) return;
-      if (sendingRef.current || uiBusyRef.current) {
-        clearTimeout(retry);
-        retry = setTimeout(check, 2000);
-        return;
-      }
-      window.location.reload();
-    };
-    const onVisible = () => {
-      if (document.visibilityState === "visible") check();
-    };
-    const timer = setInterval(check, 20000);
-    socket.on("connect", check);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      stopped = true;
-      clearInterval(timer);
-      clearTimeout(retry);
-      socket.off("connect", check);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, []);
-
-  // ---------- ประกาศจากหน้า Home (popup จนกว่าจะกดรับทราบ) ----------
-  //  auto = ปิดเองเมื่อครบเวลา (durationSec) — ไม่แย่ง focus ช่องสแกน scanner แบบคีย์บอร์ดจึงสแกนต่อได้ระหว่าง popup
-  const ackAnnouncement = useCallback((id, { reload = false, auto = false } = {}) => {
-    setAckedAnnouncements((prev) => {
-      const next = [...prev.filter((x) => x !== id), id].slice(-100);
-      saveJson(MES_ACKED_KEY, next);
-      return next;
-    });
-    fetch(`${API_URL}/mes/announcements/${encodeURIComponent(id)}/ack`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ deviceId, auto }),
-      keepalive: true,
-    })
-      .catch(() => {})
-      .finally(() => {
-        if (reload) window.location.reload();
-      });
-  }, []);
-  const currentAnnouncement = announcements.find((a) => !ackedAnnouncements.includes(a.id));
-  const announcementQueue = announcements.filter((a) => !ackedAnnouncements.includes(a.id)).length;
-  const annId = currentAnnouncement?.id;
-  const annDuration = Number(currentAnnouncement?.durationSec) || 0;
-  const [annLeft, setAnnLeft] = useState({ id: null, left: 0 });
-  useEffect(() => {
-    if (!annId || annDuration <= 0) return;
-    const start = Date.now();
-    const iv = setInterval(() => setAnnLeft({ id: annId, left: Math.max(0, annDuration - Math.floor((Date.now() - start) / 1000)) }), 1000);
-    const to = setTimeout(() => ackAnnouncement(annId, { auto: true }), annDuration * 1000);
-    return () => {
-      clearInterval(iv);
-      clearTimeout(to);
-    };
-  }, [annId, annDuration, ackAnnouncement]);
-  const renderAnnouncement = () => {
-    const a = currentAnnouncement;
-    if (!a) return null;
-    const urgent = a.level === "urgent";
-    const left = annDuration > 0 ? (annLeft.id === a.id ? annLeft.left : annDuration) : null;
-    return (
-      <div className="fixed inset-0 z-[60] bg-black/60 flex items-center justify-center p-4">
-        <div className={`w-full max-w-xl rounded-3xl border-4 p-6 space-y-4 shadow-2xl ${urgent ? "border-rose-500" : "border-blue-500"} ${
-          isDarkMode ? "bg-[#1E293B]" : "bg-white"}`}>
-          <div className={`flex items-center gap-2 text-xl font-black ${urgent ? "text-rose-500" : "text-blue-500"}`}>
-            {urgent ? "🚨 ประกาศด่วน" : "📢 ประกาศ"}
-            {announcementQueue > 1 && <span className="text-xs font-bold text-gray-400">(อีก {announcementQueue - 1} ประกาศ)</span>}
-          </div>
-          <div className={`text-2xl font-bold whitespace-pre-wrap break-words ${isDarkMode ? "text-white" : "text-gray-900"}`}>{a.text}</div>
-          <div className="text-xs text-gray-400">
-            จาก {a.by?.name || a.by?.employee_id || "-"} · {formatTime(a.at)}
-            {left !== null && <span className="font-bold"> · ปิดเองใน {left} วินาที</span>}
-          </div>
-          <div className="flex flex-wrap justify-end gap-2">
-            {a.reload && (
-              <button type="button" className="px-6 py-3 rounded-xl text-base font-black bg-amber-500 hover:bg-amber-600 text-white"
-                onClick={() => ackAnnouncement(a.id, { reload: true })}>
-                ↻ รีเฟรชหน้าจอตอนนี้
-              </button>
-            )}
-            <button type="button" className={`px-6 py-3 rounded-xl text-base font-black text-white ${urgent ? "bg-rose-600 hover:bg-rose-700" : "bg-blue-600 hover:bg-blue-700"}`}
-              onClick={() => ackAnnouncement(a.id)}>
-              รับทราบ
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  };
+  // ---------- เว็บรุ่นใหม่ (server กด Restart หน้าเว็บ = build ใหม่) → รีเฟรชเอง (update/useAutoReload.js) ----------
+  useAutoReload(sendingRef, showSettings || Boolean(defectPopup));
 
   // ---------- โหลดข้อมูล ----------
   const fetchLogs = useCallback(async () => {
@@ -514,33 +408,6 @@ export default function MesUpdate({ isDarkMode = false }) {
     setWoState(next);
     setWoProgress(null);
   };
-
-  const fetchWoProgress = useCallback(
-    async (mo) => {
-      if (!mo) return;
-      setWoProgress((prev) => ({ ...(prev?.data?.mo === mo ? prev : {}), loading: true }));
-      try {
-        const res = await fetch(`${API_URL}/mes/wo-progress?mo=${encodeURIComponent(mo)}`, { headers: readHeaders() });
-        if (mesAuthRef.current && (await handleOperator401(res))) return;
-        const data = await res.json().catch(() => ({}));
-        if (woRef.current?.mo !== mo) return; // เปลี่ยน WO ไปแล้วระหว่างโหลด
-        if (data.success) setWoProgress({ data: data.data, error: null, loading: false, at: new Date().toISOString() });
-        else setWoProgress((prev) => ({ ...prev, error: data.message || `โหลด Progress ไม่ได้ (HTTP ${res.status})`, loading: false }));
-      } catch (err) {
-        setWoProgress((prev) => ({ ...prev, error: `โหลด Progress ไม่ได้: ${err.message}`, loading: false }));
-      }
-    },
-    [readHeaders, handleOperator401]
-  );
-
-  // โหลด Progress ทันทีที่เลือก WO แล้วโหลดใหม่ทุก 30 วินาที
-  const woMo = wo?.mo || "";
-  useEffect(() => {
-    if (!canRead || !woMo) return;
-    fetchWoProgress(woMo);
-    const timer = setInterval(() => fetchWoProgress(woMo), WO_PROGRESS_POLL_MS);
-    return () => clearInterval(timer);
-  }, [canRead, woMo, fetchWoProgress]);
 
   useEffect(() => {
     // server แจ้งทุกเครื่อง -> โหลด log ใหม่เฉพาะเครื่องที่เป็นคนส่ง (log ของเครื่องอื่นไม่ได้แสดงที่นี่อยู่แล้ว)
@@ -1677,180 +1544,6 @@ export default function MesUpdate({ isDarkMode = false }) {
     );
   };
 
-  // ---------- render: popup งานเสีย ----------
-  const renderDefectPopup = () => {
-    const p = defectPopup;
-    if (!p) return null;
-    const lockedList = stations.filter((s) => locked.has(s.id));
-    const before = lockedList.slice(0, lockedList.findIndex((s) => s.id === p.stationId));
-    const canSend = Boolean(p.sn && p.defectId) && !sending;
-    return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-        <div className={`w-full max-w-3xl max-h-[92vh] overflow-y-auto rounded-3xl border shadow-2xl p-5 space-y-4 ${card}`}>
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="text-2xl font-black text-rose-500">✖ ส่งงานเสีย — {p.label}</div>
-              <div className="text-xs text-gray-400 mt-1">
-                {before.length > 0
-                  ? `จะส่งผ่าน (PASS / INPUT) ที่ ${before.map((s) => s.label || s.station).join(" → ")} ก่อน แล้วส่ง FAIL ที่ ${p.label}`
-                  : `ส่ง FAIL ที่ ${p.label}`}
-                {" "}· WO {wo?.mo || "-"}
-              </div>
-            </div>
-            <button type="button" className={btnGhost} onClick={() => setDefectPopup(null)}>ปิด</button>
-          </div>
-
-          <div>
-            <label className={label}>1. สแกนงานเสีย (ใช้เครื่องสแกน หรือพิมพ์แล้วกด Enter)</label>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const v = e.currentTarget.elements.defectSn.value.replace(/[}\r\n]/g, "").trim();
-                if (v) setDefectPopup((prev) => (prev ? { ...prev, sn: v, source: "Scanner", error: null } : prev));
-                e.currentTarget.reset();
-              }}
-              className="flex gap-2"
-            >
-              <input name="defectSn" autoFocus autoComplete="off" placeholder="สแกน QR ที่นี่" className={`${input} flex-1 text-base`} />
-              <button type="submit" className={btnGhost}>ใช้ SN นี้</button>
-            </form>
-            <div className={`mt-2 px-4 py-3 rounded-2xl text-center font-mono font-black text-2xl break-all ${
-              p.sn ? "bg-rose-500/10 text-rose-500" : `${isDarkMode ? "bg-slate-900" : "bg-gray-50"} text-gray-400 text-base`
-            }`}>
-              {p.sn || "รอสแกน..."}
-            </div>
-          </div>
-
-          <div>
-            <label className={label}>2. เลือกอาการเสีย (Station {p.station})</label>
-            {p.loading ? (
-              <div className="text-sm text-gray-400">กำลังโหลด...</div>
-            ) : (
-              <select
-                className={`${input} w-full !text-lg !py-3 font-bold`}
-                value={p.defectId ?? ""}
-                disabled={p.codes.length === 0}
-                onChange={(e) => {
-                  const id = Number(e.target.value) || null;
-                  setDefectPopup((prev) => (prev ? { ...prev, defectId: id } : prev));
-                }}
-              >
-                <option value="">— เลือกอาการเสีย —</option>
-                {p.codes.map((c) => (
-                  <option key={c.id} value={c.id}>{c.defect_code} — {c.description}</option>
-                ))}
-              </select>
-            )}
-            {p.error && <div className="mt-2 text-sm font-bold text-rose-500">⚠ {p.error}</div>}
-          </div>
-
-          <button
-            type="button"
-            onClick={submitDefect}
-            disabled={!canSend}
-            className="w-full py-4 rounded-2xl text-xl font-black bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-40"
-          >
-            {!p.sn ? "สแกนงานเสียก่อน" : !p.defectId ? "เลือกอาการเสียก่อน" : "ส่งงานเสีย"}
-          </button>
-        </div>
-      </div>
-    );
-  };
-
-  // ---------- render: WO (เลือกครั้งเดียว) + Progress ----------
-  const renderWoCard = () => {
-    const mos = moByLine[woLine] || [];
-    const p = wo?.mo && woProgress?.data?.mo === wo.mo ? woProgress.data : null;
-    const pct = p && p.target_qty > 0 ? Math.min(100, (p.output_qty / p.target_qty) * 100) : 0;
-    const fmt = (n) => Number(n || 0).toLocaleString("en-US");
-    const fmtDate = (v) =>
-      v ? new Date(v).toLocaleDateString("th-TH", { timeZone: "Asia/Bangkok", day: "numeric", month: "short" }) : "-";
-    const stat = (labelText, value, cls) => (
-      <div className={`px-3 py-2 rounded-xl ${isDarkMode ? "bg-slate-900" : "bg-gray-50"}`}>
-        <div className="text-[10px] font-bold text-gray-400">{labelText}</div>
-        <div className={`text-lg font-black tabular-nums ${cls || textMain}`}>{value}</div>
-      </div>
-    );
-
-    return (
-      <div className={`rounded-2xl border p-4 space-y-3 ${card}`}>
-        <div className="flex flex-wrap items-end gap-2">
-          <div className="mr-auto">
-            <div className={`text-sm font-bold ${textMain}`}>Work Order — ใช้กับทุก station</div>
-            <div className="text-[11px] text-gray-400">
-              {hasLocked ? "ปลด Lock ทุก station ก่อน ถึงจะเปลี่ยน WO ได้" : "เลือกครั้งเดียว ทุก step ส่ง WO นี้"}
-            </div>
-          </div>
-          {stationLines.length > 1 && (
-            <div>
-              <label className={label}>Line</label>
-              <select className={`${input} w-32`} value={woLine} disabled={hasLocked}
-                onChange={(e) => setWoLine(e.target.value)}>
-                {stationLines.map((l) => <option key={l} value={l}>{l}</option>)}
-              </select>
-            </div>
-          )}
-          <div className="flex items-end gap-2">
-            <div>
-              <label className={label}>WO {stationLines.length === 1 ? `(${woLine})` : ""}</label>
-              <select className={`${input} w-80 max-w-full`} value={wo?.mo || ""} disabled={hasLocked || !woLine}
-                onChange={(e) => changeWo(e.target.value)}>
-                <option value="">— เลือก WO —</option>
-                {wo?.mo && !mos.some((m) => String(m.mo) === wo.mo) && (
-                  <option value={wo.mo}>{wo.mo} {wo.model ? `— ${wo.model}` : ""}</option>
-                )}
-                {mos.map((m) => (
-                  <option key={m.mo} value={m.mo}>{m.mo} — {m.model}</option>
-                ))}
-              </select>
-            </div>
-            <button type="button" title="โหลดรายการ WO ใหม่" className={btnGhost} disabled={hasLocked || !woLine}
-              onClick={() => fetchMoList(woLine)}>↻</button>
-          </div>
-        </div>
-
-        {wo?.mo && (
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-end justify-between gap-2">
-              <div className="text-xs text-gray-400">
-                Progress (Output / Target) จาก WMS
-                {p && <> · <span className={`font-bold ${textMain}`}>{p.model}</span> · {p.line} · กำหนดเสร็จ {fmtDate(p.target_date)}</>}
-              </div>
-              <div className="flex items-center gap-2 text-[11px] text-gray-400">
-                {woProgress?.loading ? "กำลังโหลด..." : woProgress?.at ? `อัปเดต ${formatTime(woProgress.at)}` : ""}
-                <button type="button" className={btnGhost} onClick={() => fetchWoProgress(wo.mo)} disabled={woProgress?.loading}>↻</button>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <div className={`flex-1 h-6 rounded-full overflow-hidden ${isDarkMode ? "bg-slate-800" : "bg-gray-200"}`}>
-                <div
-                  className={`h-full rounded-full transition-all duration-700 ${pct >= 100 ? "bg-emerald-500" : "bg-blue-600"}`}
-                  style={{ width: `${pct}%` }}
-                />
-              </div>
-              <div className={`w-20 text-right text-2xl font-black tabular-nums ${pct >= 100 ? "text-emerald-500" : textMain}`}>
-                {p ? `${pct.toFixed(pct > 0 && pct < 10 ? 1 : 0)}%` : "-"}
-              </div>
-            </div>
-
-            {woProgress?.error && (
-              <div className="text-[11px] font-bold text-rose-500">⚠ {woProgress.error}</div>
-            )}
-
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-              {stat("Output", p ? fmt(p.output_qty) : "-", "text-blue-500")}
-              {stat("Target", p ? fmt(p.target_qty) : "-")}
-              {stat("คงเหลือ", p ? fmt(Math.max(0, p.target_qty - p.output_qty)) : "-")}
-              {stat("Input", p ? fmt(p.input_qty) : "-")}
-              {stat("Fail / Scrap", p ? `${fmt(p.fail_qty)} / ${fmt(p.scrap_qty)}` : "-", "text-rose-500")}
-            </div>
-          </div>
-        )}
-      </div>
-    );
-  };
-
   // ---------- render ----------
   const wrapper = `min-h-screen p-4 sm:p-6 space-y-5 ${isDarkMode ? "bg-[#0F172A]" : "bg-[#F4F6F8]"}`;
 
@@ -1886,7 +1579,8 @@ export default function MesUpdate({ isDarkMode = false }) {
   if (showSettings) {
     return (
       <div className={wrapper}>
-        {renderAnnouncement()}
+        <AnnouncementPopup announcement={currentAnnouncement} queue={announcementQueue} left={announcementLeft}
+          onAck={ackAnnouncement} isDarkMode={isDarkMode} />
         {header}
         {messageBar}
         {renderSettings()}
@@ -1897,7 +1591,8 @@ export default function MesUpdate({ isDarkMode = false }) {
   if (!mesAuth) {
     return (
       <>
-        {renderAnnouncement()}
+        <AnnouncementPopup announcement={currentAnnouncement} queue={announcementQueue} left={announcementLeft}
+          onAck={ackAnnouncement} isDarkMode={isDarkMode} />
         <MesLogin
           onLoggedIn={applyOperatorAuth}
           onOpenSettings={openSettings}
@@ -1911,18 +1606,22 @@ export default function MesUpdate({ isDarkMode = false }) {
 
   return (
     <div className={wrapper}>
-      {renderAnnouncement()}
+      <AnnouncementPopup announcement={currentAnnouncement} queue={announcementQueue} left={announcementLeft}
+          onAck={ackAnnouncement} isDarkMode={isDarkMode} />
       {passPopup && (
         <div className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none">
           <div className="px-16 py-8 rounded-3xl bg-emerald-600 text-white text-7xl font-black shadow-2xl">PASS</div>
         </div>
       )}
-      {renderDefectPopup()}
+      <DefectPopup popup={defectPopup} stations={stations} locked={locked} wo={wo} sending={sending}
+        setDefectPopup={setDefectPopup} onSubmit={submitDefect} isDarkMode={isDarkMode} />
       {header}
       {messageBar}
 
       {/* WO เลือกครั้งเดียว + Progress (อยู่บนสุด เลือกก่อนสแกน) */}
-      {renderWoCard()}
+      <WoPanel isDarkMode={isDarkMode} wo={wo} woLine={woLine} stationLines={stationLines} mos={moByLine[woLine] || []}
+        hasLocked={hasLocked} woProgress={woProgress} onSelectLine={setWoLine} onChangeWo={changeWo}
+        onReloadMo={() => fetchMoList(woLine)} onReloadProgress={() => fetchWoProgress(wo.mo)} />
 
       {/* QR ที่อ่านได้ล่าสุด + ช่องสแกนด้วย scanner */}
       <div className={`rounded-2xl border p-4 space-y-3 ${card}`}>
