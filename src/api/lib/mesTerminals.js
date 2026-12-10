@@ -105,6 +105,26 @@ export const listTerminals = async () => {
   return [...map.values()].map((e) => publicEntry(e, now));
 };
 
+// WO ที่แต่ละ Line กำลังทำ = WO ที่ตั้งในเครื่อง /MES ที่ติดต่อมาไม่เกิน withinMs (หน้า MES Output)
+// terminals = ผลของ listTerminals() → [{ line, mo, model, terminals: [ชื่อเครื่อง], online, lastSeen }] เรียงตาม Line / WO
+export const ACTIVE_WO_MS = 12 * 3600 * 1000;
+export const activeWorkOrders = (terminals, now = Date.now(), withinMs = ACTIVE_WO_MS) => {
+  const byKey = new Map();
+  for (const t of terminals) {
+    const wo = t.config?.wo;
+    const seen = t.lastSeen ? Date.parse(t.lastSeen) : NaN;
+    if (!wo?.mo || !Number.isFinite(seen) || now - seen > withinMs) continue;
+    const key = `${wo.line}|${wo.mo}`;
+    if (!byKey.has(key)) byKey.set(key, { line: wo.line || '', mo: wo.mo, model: wo.model || '', terminals: [], online: false, lastSeen: null });
+    const w = byKey.get(key);
+    w.terminals.push(t.config?.terminal || t.deviceId);
+    w.online = w.online || Boolean(t.online);
+    if (!w.lastSeen || t.lastSeen > w.lastSeen) w.lastSeen = t.lastSeen;
+    if (!w.model && wo.model) w.model = wo.model;
+  }
+  return [...byKey.values()].sort((a, b) => a.line.localeCompare(b.line) || a.mo.localeCompare(b.mo));
+};
+
 export const getTerminal = async (deviceId) => (await load()).get(deviceId) || null;
 
 // เครื่องรายงาน (ทุก 60 วิ / ค่าตั้งเปลี่ยน) → { rev, config?, updatedBy? } (มี config = เครื่องต้องใช้ค่านี้แทน)

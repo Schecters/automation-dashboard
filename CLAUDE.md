@@ -190,6 +190,8 @@ git push
     `GET /api/mes/output-summary?from=&to=&line=&shift=` (`readOutputSummary` ใน `mesLog.js`, นับจาก CSV เดียวกัน, ไม่เกิน 93 วัน)
     แท็บ **กราฟราย Line** (`OutputStationChart.jsx`, SVG เขียนเอง ไม่มี library กราฟ): 1 กราฟ / Line, 1 เส้น / station (ไม่รวมยอดข้าม station — ชิ้นเดียวกันยิงหลาย station)
     ช่วงวันที่ < 7 วัน = รายชั่วโมง (`hours`, ชั่วโมงนาฬิกาแต่ตัดที่ต้นกะ + ช่วงพัก กะเช้า 11:00-11:40 / 16:40-17:10, กะดึก 01:00-02:00 / 04:40-05:10 — ตั้งที่ `src/shared/mesWorkTime.js` ที่เดียว ใช้ทั้ง API และหน้าเว็บ, ช่วงพักแรเงาบนกราฟ) / ยาวกว่านั้น = รายวันจาก `days`
+    กล่อง **ความคืบหน้า WO ที่กำลังทำ** (`WoProgressPanel.jsx`): `GET /api/mes/output-wo-progress` — WO = `config.wo` ของเครื่อง /MES ที่ติดต่อมาใน 12 ชม. (`activeWorkOrders` ใน `mesTerminals.js`)
+    + Output / Target ทั้ง WO จาก WMS (`getWorkOrderProgress`, cache 60 วิ ต่อ WO ใน `routes/mes.js`) · ไม่ขึ้นกับวันที่ / กะ, ใช้ตัวกรอง Line
     real time: update-route ส่ง socket `mes_updated` `{ success, result, at, line, group, station, model, mo, terminal }` หน้านี้บวกยอดทันที
   - **Defect Code / Defect History** (แท็บใน Home): `src/api/routes/defects.js` อยู่ใน service data (5000) ตาราง `automation_lines.defect_codes`
     (station_name = ชื่อ Station ของ MES, defect_code, description, is_active) และ `automation_lines.defect_logs` / แก้อาการได้: admin, me, q

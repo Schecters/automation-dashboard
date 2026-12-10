@@ -11,7 +11,7 @@ import { getWorkOrderProgress, WmsError } from '../lib/wmsClient.js';
 import { authenticateToken, authenticateMesOperator, requireRoles, MES_OPERATOR_KIND } from '../middleware/auth.js';
 import {
   isDeviceId, reportTerminal, touchTerminal, getTerminal, listTerminals, setTerminalConfig, deleteTerminal, publicEntry,
-  TerminalConflictError, REPORT_EVERY_SEC, ONLINE_MS,
+  TerminalConflictError, REPORT_EVERY_SEC, ONLINE_MS, activeWorkOrders,
 } from '../lib/mesTerminals.js';
 import {
   pendingFor, listAnnouncements, createAnnouncement, ackAnnouncement, cancelAnnouncement, matches, MAX_TEXT,
@@ -453,6 +453,33 @@ router.get('/api/mes/output-summary', authenticateToken, async (req, res) => {
   } catch (err) {
     console.error('Read MES Output Summary Error:', err);
     res.status(500).json({ success: false, message: 'อ่านยอด OK / NG ไม่สำเร็จ' });
+  }
+});
+
+// ความคืบหน้า WO ที่แต่ละ Line กำลังทำ (หน้า MES Output) — WO จากค่าตั้งเครื่อง /MES ที่ติดต่อมาใน 12 ชม. + Output / Target จาก WMS
+// WMS cache 60 วิ ต่อ WO (เก็บ promise กันยิงซ้ำตอนหลายคนเปิดพร้อมกัน) / WO หนึ่งดึงไม่ได้ = error เฉพาะแถวนั้น
+const WO_CACHE_MS = 60 * 1000;
+const woProgressCache = new Map(); // mo -> { at, promise }
+const cachedWoProgress = (mo) => {
+  const now = Date.now();
+  for (const [k, v] of woProgressCache) if (now - v.at > WO_CACHE_MS) woProgressCache.delete(k);
+  if (!woProgressCache.has(mo)) {
+    const promise = getWorkOrderProgress(mo).then(
+      (progress) => ({ progress, error: null }),
+      (err) => ({ progress: null, error: err instanceof WmsError ? err.message : 'ดึงข้อมูล WO จาก WMS ไม่สำเร็จ' })
+    );
+    woProgressCache.set(mo, { at: now, promise });
+  }
+  return woProgressCache.get(mo).promise;
+};
+router.get('/api/mes/output-wo-progress', authenticateToken, async (req, res) => {
+  try {
+    const list = activeWorkOrders(await listTerminals());
+    const data = await Promise.all(list.map(async (w) => ({ ...w, ...(await cachedWoProgress(w.mo)) })));
+    res.json({ success: true, data });
+  } catch (err) {
+    console.error('Read MES WO Progress Error:', err);
+    res.status(500).json({ success: false, message: 'อ่านความคืบหน้า WO ไม่สำเร็จ' });
   }
 });
 

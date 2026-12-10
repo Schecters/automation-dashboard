@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { socket } from "../../socket";
 import OutputStationChart from "./OutputStationChart";
+import WoProgressPanel from "./WoProgressPanel";
 import { workBucketOf } from "../../shared/mesWorkTime";
 
 // 📊 MES Output — ยอด OK / NG ที่ส่งจากหน้า /MES แยก Line / Station (แท็บใน Home)
@@ -90,6 +91,7 @@ export default function MesOutputContent({ isDarkMode = false }) {
   const [live, setLive] = useState(socket.connected);
   const [flash, setFlash] = useState({}); // "line|station" -> เวลาที่เพิ่ง +1
   const [lastEventAt, setLastEventAt] = useState(null);
+  const [woReload, setWoReload] = useState(0); // กดค้นหา = โหลดความคืบหน้า WO ใหม่ด้วย
   const appliedRef = useRef(applied);
 
   const load = useCallback(async (f) => {
@@ -162,6 +164,7 @@ export default function MesOutputContent({ isDarkMode = false }) {
     const next = { ...filters, from, to: today };
     setFilters(next);
     load(next);
+    setWoReload((n) => n + 1);
   };
 
   const exportCsv = () => {
@@ -227,6 +230,7 @@ export default function MesOutputContent({ isDarkMode = false }) {
         onSubmit={(e) => {
           e.preventDefault();
           load(filters);
+          setWoReload((n) => n + 1);
         }}
         className={`rounded-2xl border p-4 flex flex-wrap items-end gap-2 ${card}`}
       >
@@ -261,6 +265,8 @@ export default function MesOutputContent({ isDarkMode = false }) {
       </form>
 
       {error && <div className="px-4 py-2 rounded-xl text-sm font-bold bg-rose-500/15 text-rose-500">{error}</div>}
+
+      <WoProgressPanel lineFilter={applied.line} reloadKey={woReload} isDarkMode={isDarkMode} />
 
       <div className={`rounded-2xl border ${card}`}>
         <div className={`flex gap-1 p-2 border-b ${rowBorder}`}>
