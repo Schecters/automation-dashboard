@@ -1,7 +1,10 @@
-import { MES_API_BASE, MES_INPUT_UPDATE_PATH, MES_ROUTING_INPUT_PATH } from './config.js';
+import http from 'http';
+import net from 'net';
+import tls from 'tls';
+import { MES_API_BASE, MES_CERT_SHA256, MES_INPUT_UPDATE_PATH, MES_ROUTING_INPUT_PATH } from './config.js';
 
 // ==========================================
-// 🏭 เรียก MES API (http://10.204.212.22:5207)
+// 🏭 เรียก MES API (https://thwgrd6agv)
 //  - lineinfo : [{ LINE_NAME, SECTION_NAME, GROUP_NAME, STATION_NAME }]
 //  - molist   : [{ MO_NUMBER, MODEL_NAME, LINE_NAME }] (พารามิเตอร์ line ของ MES ไม่กรอง ต้องกรองเอง)
 //  - routing-update : POST /api/mes/tdc/typed/routing-update
@@ -22,11 +25,85 @@ export class MesError extends Error {
   }
 }
 
+// ---------- HTTPS + pin certificate ----------
+// MES ใช้ cert self-signed (ชื่อใน cert ไม่ตรงกับ host) → ไม่ใช้การตรวจ chain / ชื่อของ OpenSSL
+// แต่เทียบ SHA-256 ทั้งใบกับ MES_CERT_SHA256 ก่อนส่งข้อมูลใด ๆ (แบบเดียวกับ lib/chromaStation.js) ไม่ได้ปิดการตรวจ TLS
+const normFp = (fp) => String(fp || '').replace(/[^0-9a-f]/gi, '').toUpperCase();
+const PINNED_FPS = MES_CERT_SHA256.split(',').map(normFp).filter((fp) => fp.length === 64);
+const MES_URL = new URL(MES_API_BASE);
+const USE_PIN = MES_URL.protocol === 'https:' && PINNED_FPS.length > 0;
+
+const pinnedSocket = (deadline) =>
+  new Promise((resolve, reject) => {
+    const sock = tls.connect({
+      host: MES_URL.hostname,
+      port: Number(MES_URL.port) || 443,
+      servername: net.isIP(MES_URL.hostname) ? undefined : MES_URL.hostname,
+      rejectUnauthorized: false, // ตรวจเองด้านล่าง (pin) ก่อนส่งข้อมูล
+      ALPNProtocols: ['http/1.1'],
+    });
+    const timer = setTimeout(() => sock.destroy(new Error('timeout')), Math.max(1, deadline - Date.now()));
+    sock.once('secureConnect', () => {
+      clearTimeout(timer);
+      const fp = normFp(sock.getPeerCertificate()?.fingerprint256);
+      if (!PINNED_FPS.includes(fp)) {
+        sock.destroy();
+        reject(new MesError(`certificate ของ MES (${MES_URL.host}) ไม่ตรงกับที่ตั้งไว้ — MES เปลี่ยน cert? ตั้ง MES_CERT_SHA256 ใน .env (ได้ ${fp || '-'})`, 502));
+        return;
+      }
+      resolve(sock);
+    });
+    sock.once('error', (err) => {
+      clearTimeout(timer);
+      reject(err.message === 'timeout' ? Object.assign(new Error('timeout'), { name: 'AbortError' }) : err);
+    });
+  });
+
+// รูปแบบผลลัพธ์เหมือน fetch ที่ mesFetch ใช้ ({ ok, status, text() })
+const pinnedRequest = async (pathAndQuery, { method = 'GET', headers = {}, body } = {}) => {
+  const deadline = Date.now() + MES_TIMEOUT_MS;
+  const sock = await pinnedSocket(deadline);
+  const payload = body == null ? null : Buffer.from(String(body));
+  const h = { ...headers, Host: MES_URL.host, Connection: 'close' };
+  if (payload) h['Content-Length'] = payload.length;
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { method, path: `${MES_URL.pathname.replace(/\/+$/, '')}${pathAndQuery}`, headers: h, createConnection: () => sock },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          clearTimeout(timer);
+          const text = Buffer.concat(chunks).toString('utf8');
+          const status = res.statusCode || 502;
+          resolve({ ok: status >= 200 && status < 300, status, text: async () => text });
+        });
+        res.on('error', reject);
+      }
+    );
+    const timer = setTimeout(
+      () => req.destroy(Object.assign(new Error('timeout'), { name: 'AbortError' })),
+      Math.max(1, deadline - Date.now())
+    );
+    req.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    if (payload) req.write(payload);
+    req.end();
+  });
+};
+
 const mesFetch = async (pathAndQuery, options = {}) => {
+  if (USE_PIN) return handleMesResponse(() => pinnedRequest(pathAndQuery, options));
+  return handleMesResponse((signal) => fetch(`${MES_API_BASE}${pathAndQuery}`, { ...options, signal }));
+};
+
+const handleMesResponse = async (doRequest) => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), MES_TIMEOUT_MS);
   try {
-    const res = await fetch(`${MES_API_BASE}${pathAndQuery}`, { ...options, signal: controller.signal });
+    const res = await doRequest(controller.signal);
     const text = await res.text();
     let body = text;
     try {
