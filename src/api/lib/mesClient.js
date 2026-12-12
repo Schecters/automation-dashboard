@@ -4,7 +4,7 @@ import tls from 'tls';
 import { MES_API_BASE, MES_CERT_SHA256, MES_INPUT_UPDATE_PATH, MES_ROUTING_INPUT_PATH } from './config.js';
 
 // ==========================================
-// 🏭 เรียก MES API (https://thwgrd6agv)
+// 🏭 เรียก MES API (http://10.204.212.22:5207)
 //  - lineinfo : [{ LINE_NAME, SECTION_NAME, GROUP_NAME, STATION_NAME }]
 //  - molist   : [{ MO_NUMBER, MODEL_NAME, LINE_NAME }] (พารามิเตอร์ line ของ MES ไม่กรอง ต้องกรองเอง)
 //  - routing-update : POST /api/mes/tdc/typed/routing-update
@@ -25,7 +25,7 @@ export class MesError extends Error {
   }
 }
 
-// ---------- HTTPS + pin certificate ----------
+// ---------- HTTPS + pin certificate (เฉพาะ MES_API_BASE เป็น https://) ----------
 // MES ใช้ cert self-signed (ชื่อใน cert ไม่ตรงกับ host) → ไม่ใช้การตรวจ chain / ชื่อของ OpenSSL
 // แต่เทียบ SHA-256 ทั้งใบกับ MES_CERT_SHA256 ก่อนส่งข้อมูลใด ๆ (แบบเดียวกับ lib/chromaStation.js) ไม่ได้ปิดการตรวจ TLS
 const normFp = (fp) => String(fp || '').replace(/[^0-9a-f]/gi, '').toUpperCase();
